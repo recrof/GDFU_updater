@@ -3,6 +3,10 @@
 Updates the firmware of a MeshCore device you cannot easily reach, such as a
 repeater on a roof, a mast or a hilltop, over sub-GHz radio.
 
+<p align="center">
+  <img src="img/tracker_l1_updating.jpeg" alt="Wio Tracker L1 updating a target" width="480">
+</p>
+
 The updater is a small LoRa board that stores firmware packages. Carry it
 into radio range of the target, by drone or on foot, and it flashes the
 target over **GDFU**: Nordic Legacy DFU carried on GFSK by the updater's
@@ -25,8 +29,8 @@ built for the same frequency profile as the updater's `gdfu_profile`.
 | board | storage for packages | status |
 |---|---|---|
 | Seeed Wio Tracker L1 / L1 Pro | 2 MB | GDFU proven to a RAK3401; on-device screen and joystick UI |
-| RAK4631 + RAK15001 flash module | 2 MB | builds; not yet tried on hardware |
-| Seeed XIAO nRF52840 + Wio-SX1262 | 2 MB | builds; not yet tried on hardware |
+| RAK4631 + RAK15001 flash module | 2 MB | verified on hardware |
+| Seeed XIAO nRF52840 + Wio-SX1262 | 2 MB | verified on hardware |
 
 - **Bluetooth is for management only:** uploading packages, editing config,
   reading logs and starting runs from the web client.
@@ -250,7 +254,7 @@ build.sh                  build wrapper
 - **Signing key:** images are signed with MCUboot's public development key,
   so anyone can sign an update these updaters will accept. Replace it before
   giving devices to people who did not build them.
-- **GDFU** has not yet been tried from the RAK4631 or the XIAO + Wio, at 433
+- **GDFU** has not yet been tried at 433
   or 915 MHz, with bootloader packages, or at range.
 - **The GDFU bootloader's image calibration** looks wrong for 433 and
   868 MHz (to be reported upstream).
