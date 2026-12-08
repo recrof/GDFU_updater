@@ -16,7 +16,8 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve, join } from "node:path";
-import { FSX_ID, GRP } from "../js/lib/smp-client.js";
+import { FSX_ID, GRP, APP_ID, PARENT_APP_ID, foreignAppReason }
+  from "../js/lib/smp-client.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const header = readFileSync(join(ROOT, "updater/src/fsx_mgmt.h"), "utf8");
@@ -134,6 +135,77 @@ if (peruser === null) {
  * after a seventh was added. */
 t("the registration log line derives the command count",
   /ARRAY_SIZE\(fsx_handlers\)/.test(source));
+
+/* --- app identity: each client refuses the other project's devices -------
+ *
+ * The parent (Drone MeshCore Updater) uses the same SMP service, the same
+ * board names and this same command group, with other transports. CAPS
+ * carries `app`; the client drops any device whose `app` is not its own. */
+const appDefine = header.match(/#define\s+FSX_MGMT_APP_ID\s+"([^"]+)"/)?.[1];
+t("firmware declares FSX_MGMT_APP_ID", !!appDefine);
+t("FSX_MGMT_APP_ID matches the client's APP_ID", appDefine === APP_ID,
+  `${appDefine} vs ${APP_ID}`);
+t("the IDs of the two projects differ", APP_ID !== PARENT_APP_ID);
+{
+  const caps = source.match(/static int fsx_caps\([\s\S]*?\n}/)?.[0] ?? "";
+  t("CAPS puts \"app\" = FSX_MGMT_APP_ID",
+    /zcbor_tstr_put_lit\(zse, "app"\)\s*&&\s*zcbor_tstr_put_lit\(zse, FSX_MGMT_APP_ID\)/.test(caps));
+}
+t("own device accepted", foreignAppReason({ app: APP_ID, transports: 4 }) === null);
+for (const [what, caps] of [
+  ["a parent device", { app: PARENT_APP_ID, transports: 4 }],
+  ["an older parent device (CAPS without app)", { transports: 1 }],
+  ["a device with no CAPS at all", null],
+  ["an unknown app", { app: "something-else", transports: 4 }],
+]) {
+  const r = foreignAppReason(caps);
+  t(`${what} is refused`, typeof r === "string" && r.length > 0, String(r));
+}
+t("the refusal names the parent and where to go",
+  /Drone MeshCore Updater/.test(foreignAppReason(null)) &&
+  /drone_meshcore_updater/.test(foreignAppReason(null)));
+
+/* The real connect(), with the radio stubbed: a refused device must be
+ * disconnected and never marked connected, and nothing after the check (board
+ * query, file listing) may run against it. */
+{
+  const storeMod = await import("../js/store.js");
+  const { smp } = storeMod;
+  const run = async (caps) => {
+    const calls = [];
+    smp.connect = async () => { calls.push("connect"); return "Wio Tracker L1 Updater"; };
+    smp.fsxCaps = async () => {
+      calls.push("caps");
+      if (caps === null) throw new Error("no such command");
+      return caps;
+    };
+    smp.disconnect = () => { calls.push("disconnect"); };
+    smp.osBoard = async () => { calls.push("osBoard"); return "wio_tracker_l1/nrf52840"; };
+    smp.startBatteryStatus = async () => true;
+    smp.fsxList = async () => { calls.push("list"); return { entries: [] }; };
+    smp.fsxStatvfs = async () => ({});
+    await storeMod.connect();
+    const was = storeMod.connected.value;
+    storeMod.connected.value = false;   /* reset for the next case */
+    return { calls, connected: was };
+  };
+  const parent = await run({ app: PARENT_APP_ID, transports: 4 });
+  t("connect() to a parent device disconnects it",
+    parent.calls.includes("disconnect"), parent.calls.join(","));
+  t("...is never marked connected", parent.connected === false);
+  t("...and asks it nothing further",
+    !parent.calls.includes("osBoard") && !parent.calls.includes("list"),
+    parent.calls.join(","));
+  const old = await run(null);
+  t("connect() to firmware without CAPS disconnects it",
+    old.calls.includes("disconnect") && old.connected === false, old.calls.join(","));
+  const own = await run({ app: APP_ID, transports: 4 });
+  t("connect() to this app's device connects",
+    own.connected === true && !own.calls.includes("disconnect"), own.calls.join(","));
+  t("...and goes on to ask its board", own.calls.includes("osBoard"));
+  const logs = storeMod.logLines.map((l) => l.msg).join("\n");
+  t("the refusal reaches the status log", /refused .*Drone MeshCore Updater/.test(logs));
+}
 
 console.log(bad === 0 ? "\nall fsx-mgmt tests passed" : `\n${bad} FAILED`);
 process.exit(bad === 0 ? 0 : 1);

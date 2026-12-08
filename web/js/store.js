@@ -7,7 +7,7 @@
  */
 
 import { reactive, ref, computed, watch } from "./vue.js";
-import { SmpClient, SURVEY_KIND } from "./lib/smp-client.js";
+import { SmpClient, SURVEY_KIND, foreignAppReason } from "./lib/smp-client.js";
 import {
   registerServiceWorker, applyUpdate,
   watchInstall, promptInstall, runningInstalled,
@@ -268,6 +268,20 @@ export async function connect() {
     log("scanning…");
     const name = await smp.connect();
     deviceName.value = name;
+
+    /* Which app is this? Asked before anything else is shown, so the
+     * parent's devices (same service, same board names, other transports)
+     * are dropped before a single control acts on them. See APP_ID. */
+    let caps = null;
+    try { caps = await smp.fsxCaps(); } catch { caps = null; }
+    const foreign = foreignAppReason(caps);
+    if (foreign) {
+      log(`refused ${name}: ${foreign}`, "err");
+      deviceName.value = "";
+      smp.disconnect();
+      return;
+    }
+
     connected.value = true;
     deviceBoard.value = await smp.osBoard();
     log(`connected to ${name}${deviceBoard.value ? ` (${deviceBoard.value})` : ""}`, "ok");
@@ -278,14 +292,8 @@ export async function connect() {
     /* What can this build actually flash? Asked rather than inferred from
      * the board, so the client keeps no copy of the firmware's transport
      * table. Older firmware has no such command; that is not an error. */
-    try {
-      const caps = await smp.fsxCaps();
-      deviceTransports.value = transportsFromMask(caps.transports);
-      log(`updater transports: ${deviceTransports.value.join(", ")}`);
-    } catch {
-      log("this firmware does not report its transports — assuming Bluetooth only");
-      deviceTransports.value = null;
-    }
+    deviceTransports.value = transportsFromMask(caps.transports);
+    log(`updater transports: ${deviceTransports.value.join(", ") || "none"}`);
 
     /* Once at connect, then on the slow timer. Asked after the transport
      * caps so that a device with neither answers both questions in one

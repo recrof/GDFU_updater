@@ -184,6 +184,33 @@ export const TRANSPORT_BIT = { GDFU: 4 };
 
 /* enum fw_kind, same file. Numerically stable: these cross the wire.
  * 3 and 4 (ESP32 images) are the parent project's. */
+/* Which application a device runs: the `app` field of fsxCaps(). Must equal
+ * FSX_MGMT_APP_ID in updater/src/fsx_mgmt.h (fsx-mgmt.test.mjs).
+ *
+ * This client and the parent project's, Drone MeshCore Updater, find devices
+ * by the same SMP service and the boards carry the same names, but the
+ * firmware flashes targets over different transports. Connecting to the
+ * other app's device would offer controls that send the wrong commands, so
+ * each client refuses the other's. The parent's firmware answers
+ * PARENT_APP_ID; its older builds answer CAPS without `app`, or have no CAPS
+ * at all, and both of those are the parent too: no build of this app ever
+ * shipped without the field. */
+export const APP_ID = "gdfu-updater";
+export const PARENT_APP_ID = "drone-meshcore-updater";
+export const PARENT_URL = "https://recrof.github.io/drone_meshcore_updater/";
+
+/* null when `caps` (fsxCaps()'s answer, or null if the command failed) is this
+ * app's device; otherwise the reason to refuse it, for the status log. */
+export function foreignAppReason(caps) {
+  const app = caps?.app;
+  if (app === APP_ID) return null;
+  const what = app === undefined || app === PARENT_APP_ID
+    ? "Drone MeshCore Updater firmware"
+    : `firmware that calls itself "${app}"`;
+  return `this device runs ${what}, not GDFU Updater. Use ${PARENT_URL} ` +
+         "for it, or put GDFU Updater on it with Flash updater (USB).";
+}
+
 export const FW_KIND = { UNKNOWN: 0, NORDIC_ZIP: 1, NCS_ZIP: 2 };
 
 /* Chunk size for the stock-SMP upload fallback. */
