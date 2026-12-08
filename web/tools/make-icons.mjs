@@ -71,7 +71,7 @@ function encodePng(w, h, rgba) {
 /* --- the mark, in unit coordinates ------------------------------------- */
 
 /* tokens.css --accent / --accent-fg, so the icon matches the running app. */
-const TILE = [0x8a, 0x5c, 0x12];   /* --pal-amber, light mode: the default palette */
+const TILE = [0xe0, 0xa9, 0x4a];   /* --pal-amber, dark mode: reads as amber at icon size (the light-mode #8a5c12 reads brown) */
 const WHITE = [0xff, 0xff, 0xff];
 
 const inRect = (x, y, x0, y0, x1, y1) => x >= x0 && x <= x1 && y >= y0 && y <= y1;
