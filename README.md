@@ -1,0 +1,264 @@
+# GDFU Updater
+
+Updates the firmware of a MeshCore device you cannot easily reach, such as a
+repeater on a roof, a mast or a hilltop, over sub-GHz radio.
+
+The updater is a small LoRa board that stores firmware packages. Carry it
+into radio range of the target, by drone or on foot, and it flashes the
+target over **GDFU**: Nordic Legacy DFU carried on GFSK by the updater's
+SX1262. You do not need a laptop in the field: manage it from a phone over
+Bluetooth, or set it to flash on its own when it powers up.
+
+This is a fork of [Drone MeshCore Updater](https://github.com/recrof/drone_meshcore_updater)
+that keeps only the GDFU path, so that it can be brought up on more radio
+boards. The parent also flashes over Bluetooth and WiFi. Neither project is
+an official MeshCore one.
+
+## What it can update
+
+nRF52 MeshCore nodes running the [GDFU bootloader](https://github.com/jbrazio/gdfu),
+with a Nordic legacy DFU `.zip` package. The target's bootloader must be
+built for the same frequency profile as the updater's `gdfu_profile`.
+
+## Updater boards
+
+| board | storage for packages | status |
+|---|---|---|
+| Seeed Wio Tracker L1 / L1 Pro | 2 MB | GDFU proven to a RAK3401; on-device screen and joystick UI |
+| RAK4631 + RAK15001 flash module | 2 MB | builds; not yet tried on hardware |
+| Seeed XIAO nRF52840 + Wio-SX1262 | 2 MB | builds; not yet tried on hardware |
+
+- **Bluetooth is for management only:** uploading packages, editing config,
+  reading logs and starting runs from the web client.
+- **The Wio Tracker L1 works without a phone:**
+  1. Pick a target with the joystick.
+  2. Pick a file.
+  3. Confirm, and watch the progress on the screen.
+
+## Quick start
+
+Everything happens in **[the web client](https://recrof.github.io/GDFU_updater/)**:
+
+- **Browser:** Chrome or Edge on desktop or Android. Firefox, Safari and iOS
+  have no Web Bluetooth.
+- **Install:** none needed. It is a PWA: install it from the browser and it
+  works offline.
+- **Flashing the updater itself** (step 1) uses Web Serial, so it works only
+  in **desktop** Chrome or Edge.
+
+### 1. Put the updater firmware on the board
+
+1. Plug the board into USB.
+2. Double-tap **RESET**. The LED pulses and a USB drive appears.
+3. Either:
+   - drop `merged.uf2` from the [latest release](https://github.com/recrof/GDFU_updater/releases)
+     onto that drive, or
+   - open the web client, press **Flash updater**, pick your board and the
+     serial port, and press **Flash newest**. This downloads the release,
+     checks its digest, writes it and restarts the board. (Not yet tried on
+     the Wio Tracker L1.)
+
+A failed write cannot brick the board: the UF2 bootloader is never
+overwritten and always accepts a `.uf2`. Repeat the same steps.
+
+### 2. Load packages onto it
+
+1. Press **Connect** and pick the updater. It advertises as, for example,
+   `Wio Tracker L1 Updater`.
+2. **Upload** the `.zip` packages you will flash to targets. The client
+   refuses:
+   - a compressed or corrupt ZIP;
+   - a `.dat`/`.bin` pair from different builds;
+   - a bare `.bin`, `.hex` or `.uf2`;
+   - this project's own `dfu_application.zip`.
+
+### 3. Flash a target
+
+- **Flash** next to a file: the updater takes the strongest GDFU target it
+  hears above `min_rssi` and sends that file. If `ble_firmware_mapping` has
+  rules, only a target one of them names is taken, so a stranger's node is
+  left alone.
+- **Scan**: lists every GDFU target the updater can hear, with signal
+  strength. Use it to check that a target is in range, or to flash one
+  specific target.
+- **Auto flash** chooses the file by the target's name (`GDFU <board> <id>`),
+  using the rules in `ble_firmware_mapping` (under **Config**). Use it when
+  one updater carries firmware for several kinds of device.
+- **Unattended:** set `auto_flash=1` in Config, and the updater starts
+  listening as soon as it has power, with no phone in range. This is the
+  setting for a drone flight. It needs `ble_firmware_mapping`.
+
+During a run, a banner shows the step, the target, progress and speed, and
+the attempt number, whether or not the browser started the run. The LED
+blinks during a run, is solid when it has finished, and has its own pattern
+for a failure.
+
+**Bootloader packages** (SoftDevice + bootloader) erase the target's
+application, and a GDFU target has the same name afterwards, so auto-flash
+cannot pick a different file for the second step. Flash a bootloader package
+by hand from the file list, then the application.
+
+### 4. When something goes wrong
+
+- **Log** reads the updater's log files (`/lfs1/LOG.0000`–`LOG.0002`).
+  **Watch log** on the banner streams it live. If the updater crashed, the
+  next boot's log names the thread and the address.
+- **Scan** tells "out of range" from "wrong frequency" from "no rule for
+  this name": all three report "no target found".
+- **Config** edits `/lfs1/config.txt`. Each key is explained behind its (i);
+  invalid values are blocked. The file is re-read before every attempt.
+- **Update over Bluetooth** updates the updater itself. It refuses an image
+  built for a different board, and if the new image cannot bring Bluetooth
+  up, the previous one comes back at the next reset.
+
+The updater speaks standard SMP, so Nordic's
+[nRF Connect Device Manager](https://play.google.com/store/apps/details?id=no.nordicsemi.android.mcumgr)
+can transfer files too.
+
+### Power
+
+Away from a computer the board needs 5 V on USB-C or a LiPo cell.
+
+- **USB power bank:** pick one with a low-current mode. Most switch off
+  below a minimum load after 10–30 s, and the updater draws only a few
+  milliamps between transfers.
+- **LiPo cell:** check the polarity; the pads have no reverse protection.
+  `fast_charge=1` raises the XIAO nRF52840's charge current from 50 to
+  100 mA.
+
+## Configuration
+
+`/lfs1/config.txt` is created with defaults on first boot. The name is
+lowercase; the filesystem is case-sensitive. A `config.txt` from the parent
+project works here: keys this build does not know are kept and ignored.
+
+| key | default | what it does |
+|---|---|---|
+| `gdfu_profile` | 2 | Frequency: 1 = 433.175 MHz, 2 = 864.100 MHz, 3 = 915.000 MHz. Must match the target's bootloader; a mismatch looks exactly like "no target found". |
+| `gdfu_tx_power` | 10 dBm | SX1262 output, 10–22 dBm, before any external amplifier. The target is told to use the same power. Going above 10 is a regulatory decision for your band. |
+| `auto_flash` | 0 | Start a run on power-up, with no client. Needs `ble_firmware_mapping`. |
+| `ble_firmware_mapping` | empty | Rules from target name to file, e.g. `rak4631:rak4631*.zip \| xiao:xiao_*.zip`. The first rule whose name part occurs in `GDFU <board> <id>` wins; `*` and `?` work in the file part, and if several files match, the last in alphabetical order wins. The name is the parent project's. |
+| `min_rssi` | −75 dBm | Ignore weaker beacons. Does not apply to a target picked in the scanner. |
+| `retries`, `scan_timeout` | 5, 0 | Attempts per run, and seconds to listen (0 listens until stopped). |
+| `retry_cooldown`, `wedge_cooldown` | 5, 10 s | Pauses between attempts. |
+| `ble_tx_power` | 8 dBm | Bluetooth power for the management link only. |
+| `fast_charge` | 0 | Higher charge current where the board offers one. |
+
+## Development
+
+### Setup
+
+This repository is also the west workspace root. The application and
+`west.yml` are in `updater/`; `west update` puts Zephyr, NCS, MCUboot and the
+modules beside it, all gitignored. It needs **nRF Connect SDK v3.4.0** and
+the Zephyr SDK.
+
+```bash
+git clone https://github.com/recrof/GDFU_updater.git
+cd GDFU_updater
+west init -l updater
+west update --narrow -o=--depth=1
+```
+
+Install the toolchain with Nordic's
+[installation guide](https://docs.nordicsemi.com/bundle/ncs-latest/page/nrf/installation/install_ncs.html)
+or the nRF Connect for VS Code extension.
+
+### Build and flash
+
+```bash
+./build.sh boards            # list board short names
+./build.sh                   # default board: Wio Tracker L1 (wiol1)
+./build.sh rak4631           # one board: wiol1 rak4631 nrf52wio
+./build.sh all               # every board, continuing past failures
+./build.sh rak4631 -p        # pristine build
+./build.sh bump              # raise the version, to test an OTA update
+./build.sh menuconfig
+```
+
+Each board builds in `updater/build_<target>/`; the default board in
+`updater/build/`. To flash, double-tap RESET and copy `merged.uf2` to the
+drive (`./build.sh flash` prints the path).
+
+**Every build also restages `web/firmware/`.** Serve `web/` locally and
+**Flash newest** writes your build, not the release.
+
+| output | use |
+|---|---|
+| `merged.hex` | Bootloader + application. |
+| `merged.uf2` | The same as UF2, for the board's USB drive. |
+| `dfu_application.zip` | Updates the updater over Bluetooth. **Not** a package for targets. |
+
+### Adding a radio board
+
+A board needs, at minimum:
+
+- an enabled `semtech,sx1262` node (with `CONFIG_APP_GDFU` depending on it,
+  GDFU is silently absent without one);
+- `updater/boards/<target>.conf` and `.overlay` (exact qualified target, no
+  inheritance), with its own `CONFIG_BT_DEVICE_NAME`;
+- `updater/sysbuild/mcuboot_<board>.overlay` with the MCUboot partition
+  geometry (the build stops without it);
+- rows in `build.sh`'s `BOARDS`, `build.yml`'s matrix, and `USB_METHODS` /
+  `BOARD_LABELS` in the web client.
+
+`web/test/stage-firmware.test.mjs` fails until those tables agree.
+
+### Web client
+
+`web/` is a Vue 3 app with no build step: plain ES modules and a vendored
+Vue. Serve the folder over HTTPS or from `localhost`; Web Bluetooth does not
+work from `file://`. `node web/tools/build-single.mjs` writes a one-file
+`web/dist/updater.html`.
+
+```bash
+for f in web/test/*.test.mjs; do node "$f"; done
+```
+
+Many tests check that firmware and client agree: command IDs, enums, config
+ranges and partition offsets. Some compile firmware sources on the host.
+
+### Releases
+
+```bash
+gh release create v1.0 --target main --title "v1.0" --notes-file notes.txt
+```
+
+GitHub Actions builds every board, attaches the artifacts to the release,
+and publishes the web client with that release's firmware. The version comes
+from the tag: `v1.0` ships `1.0.0`.
+
+### Repository layout
+
+```
+updater/                  Zephyr application (west manifest in west.yml)
+  src/                    firmware sources
+  boards/                 per-board overlays and .conf; custom board definitions
+  sysbuild/               MCUboot configuration per board
+  tools/                  merge_hex.py, version stamping
+web/                      web client (Vue 3, no build step, PWA)
+  js/lib/                 protocols: SMP, serial DFU, config schema, firmware inspection
+  js/components/          UI
+  test/                   node tests
+  tools/                  firmware staging, single-file build
+.github/workflows/        build.yml (firmware, releases), web.yml (tests, Pages)
+build.sh                  build wrapper
+```
+
+## Known limitations
+
+- **Signing key:** images are signed with MCUboot's public development key,
+  so anyone can sign an update these updaters will accept. Replace it before
+  giving devices to people who did not build them.
+- **GDFU** has not yet been tried from the RAK4631 or the XIAO + Wio, at 433
+  or 915 MHz, with bootloader packages, or at range.
+- **The GDFU bootloader's image calibration** looks wrong for 433 and
+  868 MHz (to be reported upstream).
+
+## References
+
+- [GDFU](https://github.com/jbrazio/gdfu): Nordic DFU over sub-GHz GFSK
+- [Drone MeshCore Updater](https://github.com/recrof/drone_meshcore_updater), the parent project
+- [Zephyr mcumgr / SMP](https://docs.zephyrproject.org/latest/services/device_mgmt/mcumgr.html)
+- [MCUboot](https://docs.mcuboot.com/)
+- [MeshCore](https://github.com/meshcore-dev/MeshCore)

@@ -1,0 +1,355 @@
+name: Web client
+
+# The web client is plain ES modules — no build step for development. This
+# workflow runs the tests, publishes web/ to GitHub Pages, and bundles a single
+# self-contained updater.html for people who'd rather host one file.
+#
+# Pages must be enabled for the repo with Source = "GitHub Actions"
+# (Settings -> Pages). Without it, deploy-pages fails with a bare 404:
+# "Failed to create deployment ... Ensure GitHub Pages has been enabled".
+
+# Deploys are tied to releases; pushes only run the tests.
+#
+# Both used to deploy, so committing and then publishing a release fired two
+# runs seconds apart that built the same site. `concurrency: pages` collapsed
+# them, but the second one was still redundant work and made the run list hard
+# to read. Tests still guard every push to main — losing that to remove a
+# duplicate deploy would be a bad trade.
+on:
+  push:
+    branches: [main]
+    paths: ['web/**', '.github/workflows/web.yml']
+  pull_request:
+    paths: ['web/**', '.github/workflows/web.yml']
+  # Deploy after the firmware build finishes, not when the release is
+  # published. Two reasons, both learned the hard way:
+  #
+  #  1. **Ordering.** Publishing fires this and build.yml at the same instant,
+  #     so the staging step went looking for release assets that were still
+  #     minutes from existing.
+  #  2. **The github-pages environment rejects tag refs.** Its default
+  #     protection rule allows only the default branch, and a release event's
+  #     ref is refs/tags/vX — "Tag v1.1 is not allowed to deploy to
+  #     github-pages due to environment protection rules". A `workflow_run`
+  #     event runs in the *default branch* context, which the rule permits.
+  workflow_run:
+    workflows: ["Build & Release"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# **Only a run that can deploy may hold the `pages` group.**
+#
+# This was a flat `group: pages`, which meant a test-only run — a push to
+# main, a PR, a manual dispatch — sat in the same slot as a real deploy and
+# `cancel-in-progress` killed it. That is not hypothetical: the v2.3 deploy
+# (run 33644728309, fired by the successful firmware build) was cancelled 44 s
+# in by a manual dispatch started to work around the *other* bug below, and
+# the run list shows the same pattern under every earlier release — a
+# `push` run cancelled seconds before a `workflow_dispatch` that replaced it.
+#
+# Real deploys still share one group, because two concurrent Pages
+# deployments cannot both win. Everything else is keyed on its own event
+# *and* ref, so it cancels only its own predecessor — the event matters
+# because a `workflow_run` that skips (the cancelled-build case above) is
+# still a run on `main`, and keying on the ref alone would have it cancel an
+# in-flight push-to-main test run on its way past.
+concurrency:
+  group: ${{ ((github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') || github.event_name == 'workflow_dispatch') && 'pages' || format('web-{0}-{1}', github.event_name, github.ref) }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # `workflow_run` cannot be filtered by conclusion in `on:`, so this
+    # workflow is started by a firmware build that **failed or was
+    # cancelled** just as readily as by one that succeeded. Without this
+    # guard the run then executed the whole test suite, skipped every deploy
+    # step on the conclusion check twenty steps later, and finished **green** —
+    # a successful-looking Web client run that published nothing. Run
+    # 33644006724 is one: fired by the cancelled half of the duplicate v2.3
+    # build, tests passed in 42 s, deploy skipped, no deployment.
+    #
+    # Skipping the job instead makes the run report as skipped, which is what
+    # actually happened, and stops it consuming a concurrency slot.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      # workflow_run and workflow_dispatch both give a branch ref, so plain
+      # checkout is correct: the app always tracks the default branch, and
+      # only the *firmware asset* comes from the release.
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      # Before any test step, because several suites render a component in
+      # jsdom and every one of them *skips silently* without it. That is how
+      # scanner.test.mjs's render check — the only thing in the suite that can
+      # see a broken Vue template, since a template error is a blank panel and
+      # not a syntax error — reported "ok" in CI while never running: the
+      # install used to live in the Render tests step, twenty steps later.
+      - name: Install jsdom
+        run: npm install --no-save jsdom
+
+      - name: Schema tests (no dependencies)
+        run: node web/test/config-file.test.mjs
+
+      - name: PWA manifest / precache tests
+        run: node web/test/pwa.test.mjs
+
+      # These two workflows, held to the conditions that fail silently. A
+      # Web client run fired by a cancelled firmware build used to test,
+      # skip the deploy and finish green — there is no failing step for a
+      # human to notice, so only an assertion about the conditions can see it.
+      - name: Workflow condition tests
+        run: node web/test/workflows.test.mjs
+
+      - name: Intel HEX tests
+        run: node web/test/intel-hex.test.mjs
+
+      # Cross-checks the fsx_mgmt command IDs against the client's copy. A
+      # renumbered command is silent both ways: the client sends one command
+      # and the device runs another, or waits out a 15 s timeout.
+      - name: fsx_mgmt command table tests
+        run: node web/test/fsx-mgmt.test.mjs
+
+      # The signal bands and the sentence that explains them, the SCAN wire
+      # format against the encoder that produces it, and the two halves that
+      # stop a survey outliving the client that asked for it.
+      - name: GDFU scanner tests
+        run: node web/test/scanner.test.mjs
+
+      # Cross-checks the log file naming against updater/prj.conf.
+      - name: Log file tests
+        run: node web/test/log-file.test.mjs
+
+      # Holds common.dtsi's `cache-size` against prj.conf's
+      # CONFIG_FS_LITTLEFS_CACHE_SIZE. They are different settings — one sizes
+      # each per-file cache, the other sizes the heap they come out of — and
+      # raising only the first produces a board that boots, mounts, and then
+      # fails every fs_open() with -ENOMEM, reported to the user as
+      # "config.txt not present". Also enforces littlefs's own divisibility
+      # rules, which otherwise fail at mount time on hardware.
+      - name: LittleFS cache tests
+        run: node web/test/littlefs-cache.test.mjs
+
+      # The status LED, across boards. Three renderers picked at build time
+      # from a board's aliases, and nothing enforces that they agree — every
+      # combination compiles and every combination lights something, so the
+      # failure is a device working correctly in a vocabulary the person
+      # holding it does not know. The RAK4631 shipped exactly that once: the
+      # single-LED renderer on its green pin, which was unambiguous alone and
+      # meant two boards in the same room said "idle" in different colours.
+      - name: LED scheme tests
+        run: node web/test/led-scheme.test.mjs
+
+      # Battery monitoring. The important half is what a board that cannot
+      # measure charging does: `chg`/`ext` are
+      # omitted rather than sent false, because a resistor divider reads a full
+      # cell on USB exactly like a full cell running itself flat, and "not
+      # charging" is the one of those two an operator would act on. Also holds
+      # the battery glyph names against Icon.js — an unknown name renders an
+      # empty <svg>, so the meter disappears while the percentage beside it
+      # keeps updating.
+      - name: Battery tests
+        run: node web/test/battery.test.mjs
+
+      # Cross-checks the live DFU status layout, enums and service UUIDs
+      # against updater/src/dfu_status.[ch]. A renumbered state parses fine
+      # and reports the wrong step, so nothing at run time would catch it.
+      - name: DFU status wire-format tests
+        run: node web/test/dfu-status.test.mjs
+
+      # The USB flasher that reaches a board over a serial port. The target
+      # cannot be watched while it is being written, so the framing,
+      # checksums, block sizes and sequence numbers are driven here against a
+      # device model that refuses what the real bootloader refuses.
+      - name: Serial framing tests
+        run: node web/test/serial.test.mjs
+
+      - name: GDFU codec matches the protocol's vectors and enums
+        # Compiles updater/src/gdfu_frame.c on the runner.
+        run: node web/test/gdfu.test.mjs
+
+      - name: Nordic serial DFU tests
+        run: node web/test/nordic-dfu-serial.test.mjs
+
+      # Firmware-file inspection: is this a legacy DFU package, is it intact, and can the device in front of the user flash it.
+      # Every fixture is built in the test, and the ZIP writer there is
+      # deliberately not the ZIP reader under test.
+      - name: Firmware image inspection tests
+        run: node web/test/firmware-image.test.mjs
+
+      # The inspector's wire contract: enum values, the rejected-extension
+      # list and the CRC variants, against the C that produces them.
+      - name: Firmware inspect contract tests
+        run: node web/test/dfu-inspect.test.mjs
+
+      # Catches mistyped this.x() in the hardware-driving modules, which jsdom
+      # cannot execute and whose error paths only run against a real device.
+      - name: Self-call check
+        run: node web/test/self-calls.test.mjs
+
+      # Header layout + DFU zip, cross-checked against the real build when one
+      # is present.
+      - name: MCUboot image tests
+        run: node web/test/mcuboot-image.test.mjs
+
+      # The staged firmware index: stage-firmware.mjs's entries against
+      # firmware-manifest.js's reader and every consuming component, plus the
+      # three hand-written board tables — USB method, display name, and the
+      # button dance each flasher needs — against the boards this repo can
+      # actually build. Those are the board facts no build output carries.
+      - name: Firmware staging tests
+        run: node web/test/stage-firmware.test.mjs
+
+      - name: Bundle single-file build
+        run: node web/tools/build-single.mjs web/dist/updater.html
+
+      # Re-run now that dist/ exists: the single-file build has to have had
+      # its manifest and icon links stripped, or it registers a service
+      # worker for an sw.js that isn't next to it.
+      - name: PWA single-file checks
+        run: node web/test/pwa.test.mjs
+
+      - name: Render tests
+        run: |
+          node web/test/render.test.mjs web/dist/updater.html
+          node web/test/flash-dialog.test.mjs web/dist/updater.html
+          node web/test/dfu-banner.test.mjs
+
+      - name: Upload single-file build
+        uses: actions/upload-artifact@v7
+        with:
+          name: updater-single-file
+          path: web/dist/updater.html
+
+      # Only stage/upload the Pages artifact when we are actually going to
+      # deploy. On a push or a PR it would be built and thrown away.
+      - name: Stage site
+        if: (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') || github.event_name == 'workflow_dispatch'
+        run: |
+          mkdir -p _site
+          cp -r web/index.html web/css web/js web/vendor web/icons _site/
+          # sw.js must sit at the site root: a worker's scope cannot be
+          # broader than the directory it is served from.
+          cp web/sw.js web/manifest.webmanifest _site/
+          cp web/dist/updater.html _site/updater.html
+
+      # Publish every board's artifacts next to the app, so "Flash newest" and
+      # "Update over Bluetooth" are one click and need no GitHub round trip
+      # from the browser. One subdirectory and one manifest entry per board;
+      # the client picks the entry matching the device in front of it.
+      #
+      # Deliberately never fails the build. There is nothing to publish until
+      # a release exists, and build.yml creates releases as DRAFTS — a draft's
+      # assets are not downloadable, so the site correctly shows "no published
+      # build available" until someone publishes one.
+      - name: Stage newest firmware
+        if: (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Empty now that the deploy follows the build rather than the
+          # release event; the "newest published release" query below is the
+          # only path. Kept as a hook for a future direct-release trigger.
+          RELEASE_TAG: ""
+        run: |
+          set -u
+          mkdir -p _site/firmware assets
+
+          TAG="${RELEASE_TAG:-}"
+          if [ -z "${TAG}" ]; then
+            TAG=$(gh release list --limit 10 --json tagName,isDraft \
+                    --jq '[.[] | select(.isDraft | not)] | .[0].tagName // empty' 2>/dev/null || true)
+          fi
+          if [ -z "${TAG}" ]; then
+            echo "::notice::no published release yet — 'Flash newest' will be unavailable"
+            exit 0
+          fi
+          echo "staging firmware from ${TAG}"
+
+          # Which boards did this release publish?
+          #
+          # build.yml writes one <base>-board.txt per board, holding the full
+          # Zephyr board target. That file IS the list — no board names here,
+          # so adding a board to the build matrix needs no change in this
+          # workflow. It also carries the variant ("xiao_ble/nrf52840"), which
+          # an asset filename cannot, and which the client needs because it
+          # compares against what the device reports over os_mgmt.
+          #
+          # Retry briefly. With build.yml's default (draft: true) the assets
+          # are always present by the time a human can publish, so this never
+          # loops. It matters if anyone sets draft: false: the release is then
+          # created already-published, which fires this workflow *before*
+          # softprops has finished uploading, and the assets appear seconds
+          # later.
+          ok=""
+          for attempt in 1 2 3 4 5; do
+            if gh release download "${TAG}" --pattern '*-board.txt' --dir assets --clobber; then
+              ok=yes
+              break
+            fi
+            echo "attempt ${attempt}: no *-board.txt on ${TAG} yet, waiting…"
+            sleep 10
+          done
+          if [ -z "${ok}" ]; then
+            echo "::warning::release ${TAG} published no board manifests — firmware unavailable"
+            exit 0
+          fi
+
+          # Everything else in one go; each board's files share its base name.
+          gh release download "${TAG}" --pattern '*-merged.hex' --dir assets --clobber || true
+          gh release download "${TAG}" --pattern '*-merged.uf2' --dir assets --clobber || true
+          gh release download "${TAG}" --pattern '*-dfu.zip'    --dir assets --clobber || true
+          ls -la assets/
+
+          # Same script a developer runs locally, so the manifest schema has
+          # exactly one producer and cannot drift from its reader. Each call
+          # rewrites only its own board's entry, so the boards accumulate into
+          # one index and a board that failed to build simply is not in it.
+          staged=0
+          for marker in assets/*-board.txt; do
+            [ -e "${marker}" ] || continue
+            base="${marker%-board.txt}"
+            board="$(tr -d '[:space:]' < "${marker}")"
+            [ -n "${board}" ] || { echo "::warning::${marker} is empty — skipping"; continue; }
+            echo "--- staging ${board}"
+
+            node web/tools/stage-firmware.mjs \
+              --board "${board}" \
+              --out _site/firmware --tag "${TAG}" \
+              --hex "${base}-merged.hex" \
+              --uf2 "${base}-merged.uf2" \
+              --dfu "${base}-dfu.zip"
+            staged=$((staged + 1))
+          done
+
+          if [ "${staged}" -eq 0 ]; then
+            echo "::warning::release ${TAG} staged no boards — firmware unavailable"
+            rm -rf _site/firmware
+            exit 0
+          fi
+          echo "staged ${staged} board(s)"
+          find _site/firmware -type f | sort
+
+      - uses: actions/upload-pages-artifact@v5
+        if: (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') || github.event_name == 'workflow_dispatch'
+        with:
+          path: _site
+
+  deploy:
+    needs: test
+    # Only after a successful firmware build, or by hand. Never on a push:
+    # pushes run the tests and stop.
+    if: (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

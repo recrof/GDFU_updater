@@ -1,0 +1,448 @@
+name: Build & Release
+
+permissions:
+  contents: write
+
+# One firmware build at a time, keyed on the ref. Publishing a release from
+# the UI creates the tag, which fires this workflow's `push: tags` as well as
+# the release event — so a tag is built twice, in the same second, and one of
+# the two is cancelled about two seconds in. Newer wins; there is no value in
+# finishing a build whose successor is already running.
+#
+# **The survivor is arbitrary, so nothing may depend on which event won.**
+# Six releases, six duplicates: v2.0 and v2.3 were built by the `push` run,
+# v1.2 / v1.5 / v2.1 / v2.2 by the `release` run. Two things did depend on it
+# and both were wrong half the time — the release's draft state (see the
+# release job) and, until web.yml grew a conclusion guard, which run triggered
+# the Pages deploy: `workflow_run` fires on *completed*, so the two-second
+# corpse spawned a full web run of its own that tested, skipped every deploy
+# step and reported success.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      # Release tags are vX.XX (v1.0, v1.02). Note that a tag filter too
+      # strict to match what you pushed produces no run and no error, so keep
+      # it loose about digit counts.
+      - 'v[0-9]*.[0-9]*'
+
+  # **This trigger is why v1.1 did not build**, and the reason written here
+  # was wrong. It said the Releases web UI creates the ref through the API,
+  # which fires `create` and not `push`. Every release since — v1.2, v1.5,
+  # v2.0, v2.1, v2.2, v2.3 — fired `push` **and** `release` in the same
+  # second, so publishing a release whose tag does not exist yet plainly does
+  # fire `push`. What distinguishes v1.1 is that its tag ref already existed,
+  # so publishing created nothing and only `release` fired.
+  #
+  # Both triggers therefore have to stay: `release` alone misses a plain
+  # `git push --tags`, and `push` alone misses a release cut from a tag that
+  # is already on the remote. The duplicate is the price, it is cancelled in
+  # about two seconds, and the concurrency note above lists what must not be
+  # inferred from which copy survived.
+  release:
+    types: [published]
+
+jobs:
+  build:
+    # Nordic's official NCS toolchain container has west + the ARM
+    # cross-compiler + all Python deps pre-installed, so we skip the
+    # per-run west init dance.
+    runs-on: ubuntu-latest
+    strategy:
+      # One board's failure must not cancel the others: a release with two of
+      # three boards attached is useful, and which board broke is the thing
+      # you want to see. The staging side is per-board too, so a missing
+      # asset degrades to "nothing published for that board" rather than to a
+      # broken index.
+      fail-fast: false
+      matrix:
+        include:
+          # `slug` is the board name, and it goes in the asset filename so the
+          # staging step reads the board off the asset rather than keeping its
+          # own copy of this list.
+          #
+          # slot0/low/limit are this board's partition geometry, from
+          # updater/nrf52840_partitions.dtsi and updater/rak4631_partitions.dtsi.
+          # They are what the merged-image check asserts against;
+          # stage-firmware.test.mjs holds them to the fragments.
+          #
+          # RAK's bootloader is built against SoftDevice S140 6.1.1 where
+          # Seeed's is 7.3.0, so the RAK4631's application region starts one
+          # flash page lower. `slot0 in m` is a weak assertion — it passes for
+          # any address inside the image — so a row copied from the XIAO would
+          # look fine while checking nothing.
+          - board: rak4631/nrf52840
+            slug: rak4631
+            low: "0x26000"    # MBR + SoftDevice S140 6.1.1 sit below it
+            slot0: "0x30000"
+            limit: "0xf4000"  # uf2_boot_partition — overwriting it bricks USB
+          # The XIAO nRF52840 with a Wio-SX1262 on its back: a *variant* of
+          # xiao_ble. The slug is not the board name here, which is why the
+          # stager reads the target out of <base>-board.txt rather than the
+          # filename.
+          - board: xiao_ble/nrf52840/wio
+            slug: xiao_ble_wio
+            low: "0x27000"    # under it sits the Adafruit UF2 bootloader
+            slot0: "0x31000"
+            limit: "0xf4000"
+          # Seeed Wio Tracker L1 (Pro). Seeed's build of the same UF2
+          # bootloader, S140 7.3.0, so the XIAO's numbers. A custom board in
+          # updater/boards/seeed/, not upstream.
+          - board: wio_tracker_l1/nrf52840
+            slug: wio_tracker_l1
+            low: "0x27000"
+            slot0: "0x31000"
+            limit: "0xf4000"
+    defaults:
+      run:
+        # REQUIRED, and not merely tidy. The toolchain image puts west, cmake
+        # and the cross-compiler on PATH through BASH_ENV
+        # (/opt/non-interactive-setup.sh) rather than in the image's own PATH
+        # — and only bash reads BASH_ENV. Actions defaults *container* steps
+        # to `sh -e {0}`, so the first real run got
+        #   PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+        # and no toolchain at all. The staging step is bash-only as well
+        # ([[ ]] and ${GITHUB_SHA::7}), so it would have failed next.
+        shell: bash
+    container:
+      # Must track `revision:` in updater/west.yml — the toolchain image and
+      # the SDK it builds are versioned together. The step below fails the
+      # job if the two drift apart.
+      image: ghcr.io/nrfconnect/sdk-nrf-toolchain:v3.4.0
+    steps:
+      - name: Checkout application
+        uses: actions/checkout@v7
+        # Default checkout goes to $GITHUB_WORKSPACE — that's the workspace
+        # root layout the local dev flow uses too. `updater/` inside it is
+        # the manifest project.
+
+      - name: Toolchain image matches the pinned SDK
+        run: |
+          MANIFEST=$(sed -n 's/^ *revision: *\(v[0-9.]*\) *$/\1/p' updater/west.yml)
+          IMAGE=v3.4.0
+          echo "west.yml pins NCS ${MANIFEST}; container is ${IMAGE}"
+          [ "$MANIFEST" = "$IMAGE" ] || {
+            echo "::error::sdk-nrf-toolchain:${IMAGE} does not match the NCS" \
+                 "revision ${MANIFEST} pinned in updater/west.yml." \
+                 "Bump the container image in this workflow."
+            exit 1
+          }
+
+      - name: Trust the checkout
+        # actions/checkout runs as a different user than the image's, so git
+        # refuses to operate on the tree ("dubious ownership") and west update
+        # dies on the first fetch.
+        run: git config --global --add safe.directory '*'
+
+      - name: Put the toolchain on PATH
+        run: |
+          # Belt and braces. `shell: bash` on the job should make BASH_ENV
+          # fire on its own; if it ever does not, run the image's own setup
+          # rather than guessing install paths.
+          if ! command -v west >/dev/null 2>&1; then
+            if [ -n "${BASH_ENV:-}" ] && [ -f "${BASH_ENV}" ]; then
+              echo "BASH_ENV did not fire; sourcing ${BASH_ENV} explicitly"
+              . "${BASH_ENV}"
+            fi
+          fi
+
+          missing=""
+          for tool in west cmake ninja python3; do
+            command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::toolchain not on PATH — missing:$missing"
+            echo "BASH_ENV=${BASH_ENV:-unset}"
+            echo "PATH=$PATH"
+            ls -la /opt 2>/dev/null || true
+            exit 1
+          fi
+
+          # Persist for every later step, so nothing downstream depends on
+          # which shell Actions picks or on BASH_ENV firing again.
+          echo "PATH=$PATH" >> "$GITHUB_ENV"
+
+          # No pipes here on purpose: `shell: bash` implies -o pipefail, and
+          # `cmd | head -1` can fail the step on SIGPIPE.
+          west --version
+          cmake --version
+          python3 --version
+
+      # Set the firmware version from the tag before building, so the value
+      # baked into the MCUboot image header — shown by the web client and
+      # logged at boot — always matches the release, with nothing to remember.
+      #
+      # The trade, chosen deliberately: the released artifact is not what
+      # building this tag locally produces, because the VERSION committed to
+      # git still says whatever it said. The image reports its true version in
+      # its own header either way, so a device can always be identified.
+      - name: Set the firmware version from the tag
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          python3 updater/tools/set_version.py "${GITHUB_REF_NAME}"
+          cat updater/VERSION
+
+      - name: Initialize west workspace
+        run: west init -l updater
+
+      - name: West update
+        # --narrow -o=--depth=1 keeps clones shallow; NCS + zephyr + modules
+        # is otherwise multi-GB per run.
+        run: west update --narrow -o=--depth=1
+
+      - name: Build firmware
+        run: west build -b ${{ matrix.board }} updater --build-dir updater/build
+
+      - name: Bluetooth is actually in the image
+        # The failure this catches is silent by construction: a dropped
+        # Kconfig (a renamed symbol, an unmet dependency) leaves a firmware that
+        # boots, advertises nothing, and reports no error anywhere. Ask the
+        # generated .config, never the fragment — the standing rule.
+        run: |
+          CFG=updater/build/updater/zephyr/.config
+          grep -q '^CONFIG_BT=y' "$CFG" || {
+            echo "::error::CONFIG_BT is not set in the built image"; exit 1; }
+          # Bluetooth here is the management link only (peripheral). The
+          # central role would mean BLE DFU code crept back in.
+          if grep -q '^CONFIG_BT_CENTRAL=y' "$CFG"; then
+            echo "::error::CONFIG_BT_CENTRAL is set — this project has no BLE DFU"
+            exit 1; fi
+          echo "BT: $(grep -c '^CONFIG_BT' "$CFG") symbols set"
+
+      - name: GDFU is in the image where the board has the radio
+        # CONFIG_APP_GDFU depends on DT_HAS_SEMTECH_SX1262_ENABLED, so a board
+        # whose lora node lost `status = "okay"` builds clean with the
+        # transport silently gone — the Kconfig rule in CLAUDE.md. Every
+        # board here exists for GDFU.
+        run: |
+          grep -q '^CONFIG_APP_GDFU=y' updater/build/updater/zephyr/.config || {
+            echo "::error::CONFIG_APP_GDFU is not set — this board's GDFU transport is missing"
+            exit 1; }
+
+      - name: Stage release artifacts
+        run: |
+          mkdir -p out
+          VER="${GITHUB_REF_NAME}"
+          [[ "$GITHUB_REF" == refs/tags/* ]] || VER="dev-${GITHUB_SHA::7}"
+          # The board is IN the asset name. web.yml reads it back off the
+          # filename to stage per-board, so this is the single source of truth
+          # for which board an artifact is for — the alternative, a hard-coded
+          # board string in the staging step, is a second copy that drifts.
+          BASE="gdfu_updater-${VER}-${{ matrix.slug }}"
+          # Sysbuild nests each image domain: the app is under
+          # <build>/updater/zephyr and the bootloader under
+          # <build>/mcuboot/zephyr. <build>/zephyr exists but holds only
+          # sysbuild's own Kconfig output, so copying from it fails.
+          APP=updater/build/updater/zephyr
+          BOOT=updater/build/mcuboot/zephyr
+
+          # MCUboot + the signed application in one image. zephyr.hex on its
+          # own links at slot0 and will NOT boot without a bootloader under
+          # it, so it is deliberately not published as a flashable artifact.
+          python3 updater/tools/merge_hex.py "out/${BASE}-merged.hex" \
+            "${BOOT}/zephyr.hex" "${APP}/zephyr.signed.hex"
+
+          # OTA update of the updater itself, for nRF Connect Device Manager.
+          cp updater/build/dfu_application.zip out/${BASE}-dfu.zip
+          cp ${APP}/zephyr.signed.bin          out/${BASE}-app.signed.bin
+
+          # Where the bootloader takes a .uf2, that — not the hex — is the
+          # file a user can install by dragging it onto the mass-storage device
+          # the board exposes. It is also the *recovery* path: serial DFU is
+          # single-bank, so a failed transfer leaves no application at all.
+          #
+          # This is generated here rather than copied. build.sh's merge_uf2()
+          # does it locally, but CI runs `west build` directly and merge_hex.py
+          # writes straight into out/, so updater/build/merged.uf2 never exists
+          # on a runner. This step used to be `if [ -f ... ]; then cp; fi`,
+          # which meant it quietly copied nothing, every release, and the only
+          # symptom was a download link the web client never rendered — a
+          # missing affordance looks exactly like one that was never meant to
+          # exist. v1.5 shipped without it.
+          #
+          # Both facts come out of the build, as they do in build.sh: Zephyr
+          # already knows whether the board wants UF2 and which family ID its
+          # bootloader accepts. A wrong family ID is rejected by the
+          # bootloader; a missing one silently produces a file no bootloader
+          # will take.
+          if grep -q '^CONFIG_BUILD_OUTPUT_UF2=y' "${APP}/.config"; then
+            FAMILY=$(sed -n 's/^CONFIG_BUILD_OUTPUT_UF2_FAMILY_ID="\(.*\)"/\1/p' \
+                     "${APP}/.config")
+            if [ -z "${FAMILY}" ]; then
+              echo "::error::${{ matrix.slug }} wants UF2 but declares no family ID"
+              exit 1
+            fi
+            python3 zephyr/scripts/build/uf2conv.py "out/${BASE}-merged.hex" \
+              -f "${FAMILY}" -c -o "out/${BASE}-merged.uf2"
+            # Loud, not conditional: this board's drag-and-drop install and its
+            # only recovery route both depend on the file existing.
+            [ -s "out/${BASE}-merged.uf2" ] || {
+              echo "::error::uf2conv produced nothing for ${{ matrix.slug }}"; exit 1; }
+            echo "merged.uf2: $(wc -c < "out/${BASE}-merged.uf2") bytes, family ${FAMILY}"
+          fi
+
+          # The full board target, next to the artifacts it describes.
+          #
+          # The asset name can only carry the board *name* (xiao_ble) — a
+          # target contains slashes. But the client compares the manifest's
+          # board against what the device reports over os_mgmt, and since
+          # Zephyr 4.3 that is the full target, variant and all
+          # ("xiao_ble/nrf52840/wio"). Encoding it in the filename is not
+          # reversible, and a slug->target table in web.yml would be a second
+          # copy of this matrix. So the build writes down what it built.
+          echo "${{ matrix.board }}" > out/${BASE}-board.txt
+
+          # Unsigned, bootloader-relative — debugging only.
+          cp ${APP}/zephyr.elf out/${BASE}.elf
+          ls -la out/
+
+      - name: Verify the merged image
+        # merge_hex.py refuses to overlap, so a layout regression (MCUboot
+        # linked into slot0, slots resized past storage) fails here rather
+        # than producing an image that flashes and does not boot.
+        run: |
+          python3 - <<'EOF'
+          import sys, glob
+          sys.path.insert(0, "updater/tools")
+          from merge_hex import parse
+          m = parse(glob.glob("out/*-merged.hex")[0])
+          lo, hi = min(m), max(m)
+          low, slot0, limit = (int("${{ matrix.low }}", 16),
+                               int("${{ matrix.slot0 }}", 16),
+                               int("${{ matrix.limit }}", 16))
+          print(f"merged image: {len(m)} bytes, {lo:#010x}..{hi:#010x}")
+          assert lo == low, f"image starts at {lo:#x}, expected {low:#x}"
+          assert slot0 in m, f"nothing at slot0 ({slot0:#x}) — application missing"
+          assert hi < limit, f"image runs past {limit:#x} ({hi:#x})"
+          EOF
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          # Unique per board: upload-artifact refuses a name that already
+          # exists, so a shared one fails the second matrix job to finish.
+          name: firmware-${{ matrix.slug }}
+          path: out/*
+
+      # **Must stay the last step in this job**, and applies only to the post
+      # steps that follow it.
+      #
+      # Every one of these container jobs ended with
+      #
+      #   git: 'submodule' is not a git command. See 'git --help'.
+      #   ##[warning]The process
+      #     '/opt/ncs/toolchains/fbf7391cab/usr/local/bin/git' failed with
+      #     exit code 1
+      #
+      # which is not the build: it is actions/checkout's post-job cleanup, and
+      # **we caused it ourselves**. `Put the toolchain on PATH` writes
+      # `PATH=$PATH` to $GITHUB_ENV, and that reaches *every* later step —
+      # node actions and post steps included, not just `run:` steps, which get
+      # the toolchain through BASH_ENV anyway. So checkout resolved
+      # `/usr/bin/git` on the way in and Nordic's git on the way out, and
+      # that git ships no `git-submodule`.
+      #
+      # It is not cosmetic, though it looks it. `removeSubmoduleGitConfig()`
+      # runs **unconditionally** — `submodules: false` and
+      # `persist-credentials: false` do not skip it — and it is called from
+      # `removeSsh()`, which `removeAuth()` runs *before* `removeToken()`. The
+      # throw aborts cleanup, so the `http.extraheader` holding the job's
+      # token is left in `.git/config`. Here the container is destroyed
+      # seconds later and nothing survives to read it; on a self-hosted runner
+      # the workspace persists between jobs and it would be a real one.
+      #
+      # Handing `/usr/bin` back at the end is the narrowest fix: the builds
+      # have already run, so nothing needs the toolchain any more, and the
+      # alternatives all reach further — reordering PATH for the whole job
+      # risks the system python3/cmake shadowing the SDK's, which is the
+      # breakage that PATH export exists to prevent.
+      - name: Hand git back to the runner before the post steps
+        # `always()`, because a failed build still runs the cleanup, and a
+        # spurious warning is worst on the run someone is reading closely.
+        if: always()
+        run: echo "PATH=/usr/bin:$PATH" >> "$GITHUB_ENV"
+
+  # Attaching happens once, after every board has built.
+  #
+  # Not in the matrix: two jobs calling action-gh-release for the same tag
+  # race to create the release, and the loser can either fail or produce a
+  # second, draft release next to the first. Collecting the artifacts and
+  # attaching them in one step also means a release is never half-populated
+  # while a board is still compiling.
+  release:
+    needs: [build]
+    # `!cancelled()` rather than the default "all needs succeeded".
+    #
+    # The matrix already says a board's failure must not cancel the others,
+    # and the staging side is per-board — but `needs: build` quietly undid
+    # that: one failed board failed the whole job, and the release never ran.
+    # A release carrying two of three boards is worth having, and which board
+    # is missing is visible in the run. The empty-output guard below is what
+    # stops this creating a release with nothing in it.
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Collect every board's artifacts
+        uses: actions/download-artifact@v5
+        with:
+          pattern: firmware-*
+          merge-multiple: true
+          path: out
+
+      - name: Refuse to publish an empty release
+        # Reachable now that this job runs even when a build failed. Without
+        # it, a release where every board failed would be created, published
+        # and empty — which reads as "this version has no firmware" rather
+        # than as "the build broke".
+        run: |
+          ls -la out/
+          count=$(find out -type f | wc -l)
+          [ "$count" -gt 0 ] || {
+            echo "::error::every board failed to build — nothing to attach"
+            exit 1
+          }
+          echo "attaching ${count} file(s)"
+
+      # **Ask the release what it is; do not infer it from the event.**
+      #
+      # This was `draft: ${{ github.event_name != 'release' }}`, on the
+      # reasoning that a `push` run means the release does not exist yet and a
+      # `release` run means it does. That inference is unsound, because
+      # publishing a release in the UI fires **both** events in the same
+      # second (see the trigger comment at the top of this file) and which one
+      # survives the concurrency cancel is arbitrary: v2.0 and v2.3 were built
+      # by the `push` run, v1.2 / v1.5 / v2.1 / v2.2 by the `release` run.
+      #
+      # So on half the releases so far, an already-published release was
+      # patched with `draft: true`. None of them came back un-published — that
+      # is a property of action-gh-release that nothing here checks, not a
+      # guarantee, and the failure it would produce is a release that vanishes
+      # from the site's "newest published build" query minutes after someone
+      # published it.
+      #
+      # Missing release -> draft, so a bad build can be discarded before
+      # anyone flashes it. Existing release -> leave its state alone.
+      - name: Decide the release's draft state
+        id: relstate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          state=$(gh release view "${{ github.ref_name }}" --json isDraft \
+                    --jq .isDraft 2>/dev/null || echo "")
+          case "${state}" in
+            true|false) echo "release ${{ github.ref_name }} exists, draft=${state}" ;;
+            *) state=true
+               echo "release ${{ github.ref_name }} does not exist yet — creating as draft" ;;
+          esac
+          echo "draft=${state}" >> "$GITHUB_OUTPUT"
+
+      - name: Attach artifacts to the release
+        uses: softprops/action-gh-release@v3
+        with:
+          name: ${{ github.ref_name }}
+          draft: ${{ steps.relstate.outputs.draft }}
+          files: out/*

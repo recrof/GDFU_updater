@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GDFU Updater</title>
+<meta name="description" content="Carry a firmware update to a MeshCore device you cannot reach — flash GDFU bootloaders over GFSK radio, with a config editor, log viewer and file manager.">
+<meta name="theme-color" content="#2e9e6b">
+<!-- The manifest is also what js/lib/pwa.js keys off to decide whether to
+     register a service worker: build-single.mjs strips this line, so the
+     single-file build skips the worker it has no sw.js for. -->
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/base.css">
+<link rel="stylesheet" href="css/layout.css">
+<link rel="stylesheet" href="css/config.css">
+<!-- Appearance, before the first paint.
+
+     js/lib/theme.js is the real implementation and does this again on mount;
+     this copy exists only because that file is an ES module, so it runs after
+     the document parses and the browser is free to paint the default light
+     background first. On a dark-themed device that is a white flash on every
+     load. Inline and synchronous is the only thing that beats it.
+
+     The duplicated strings are checked, not trusted: render.test.mjs asserts
+     that both storage keys and both attribute names appear in this file and in
+     theme.js. Kept deliberately dumb — it validates nothing and falls back to
+     doing nothing, because the module will fix up anything odd a moment later. -->
+<script>
+  try {
+    var m = localStorage.getItem("dmu.theme.mode");
+    var p = localStorage.getItem("dmu.theme.palette");
+    if (m === "light" || m === "dark") document.documentElement.dataset.theme = m;
+    if (p) document.documentElement.dataset.palette = p;
+  } catch (e) { /* storage can throw, not just be empty */ }
+</script>
+</head>
+<body>
+
+<div id="app"></div>
+
+<script type="module" src="js/main.js"></script>
+
+</body>
+</html>

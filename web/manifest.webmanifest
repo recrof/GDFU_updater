@@ -1,0 +1,17 @@
+{
+  "name": "GDFU Updater",
+  "short_name": "GDFU Updater",
+  "description": "Carry a firmware update to a MeshCore device you cannot reach — flash GDFU bootloaders over GFSK radio, with a config editor, log viewer and file manager.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0f1411",
+  "theme_color": "#2e9e6b",
+  "categories": ["utilities", "developer"],
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

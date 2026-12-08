@@ -1,0 +1,60 @@
+cmake_minimum_required(VERSION 3.20.0)
+
+# Custom board definitions (Wio Tracker L1, the XIAO + Wio variant) live under
+# boards/ in this directory.
+list(APPEND BOARD_ROOT ${CMAKE_CURRENT_SOURCE_DIR})
+
+find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
+
+project(gdfu_updater LANGUAGES C VERSION 0.1.0)
+
+target_sources(app PRIVATE
+  src/main.c
+  src/crash_record.c
+  src/led.c
+  src/storage.c
+  src/upload_hook.c
+  src/fsx_mgmt.c
+  src/fsx_stream.c
+  src/log_stream.c
+  src/selfconfirm.c
+  src/config.c
+  src/battery.c
+  src/battery_curve.c
+  src/battery_status.c
+  src/survey.c
+  src/firmware_zip.c
+  src/firmware_inspect.c
+  src/firmware_map.c
+  src/dfu_runner.c
+  src/dfu_status.c
+  src/dfu_transport.c
+  src/ble_tx_power.c
+)
+
+# The 1200-baud touch that reboots an nRF52840 into its UF2/serial-DFU
+# bootloader. Needs the CDC ACM class.
+if(CONFIG_SOC_NRF52840 AND CONFIG_USBD_CDC_ACM_CLASS)
+  target_sources(app PRIVATE src/usb_dfu_touch.c)
+endif()
+
+target_include_directories(app PRIVATE src)
+
+# Wio Tracker L1: display + joystick (see CONFIG_APP_UI in Kconfig).
+if(CONFIG_APP_UI)
+  target_sources(app PRIVATE
+    src/ui.c
+    src/ui_font.c
+  )
+endif()
+
+# Boards with an enabled semtech,sx1262 node (CONFIG_APP_GDFU in Kconfig).
+# gdfu_frame.c carries no Zephyr headers so the host test can compile it.
+if(CONFIG_APP_GDFU)
+  target_sources(app PRIVATE
+    src/gdfu_frame.c
+    src/sx1262_gfsk.c
+    src/gdfu.c
+    src/transport_gdfu.c
+  )
+endif()

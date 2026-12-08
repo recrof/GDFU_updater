@@ -1,0 +1,33 @@
+# West manifest pinning the Nordic Connect SDK revision we build against.
+#
+# Bump `revision` deliberately, and re-check after: the external SPI/QSPI
+# flash still probes and mounts, mcumgr fs_mgmt still uploads, and the
+# SX1262 still answers (src/sx1262_gfsk.c drives it directly).
+manifest:
+  version: "0.13"
+  remotes:
+    - name: ncs
+      url-base: https://github.com/nrfconnect
+  projects:
+    # Nordic Connect SDK. NCS's internal modules.cmake sets
+    #   SYSBUILD_NRF_KCONFIG (short name), but Zephyr's zephyr_module.py
+    # generates the env var used inside auto-generated sysbuild Kconfig
+    # snippets from the west project name, sanitised + uppercased. So the
+    # project MUST be named `nrf` — otherwise sysbuild emits
+    # `osource "$(SYSBUILD_SDK_NRF_KCONFIG)"` which is set by nothing and
+    # kconfiglib bombs with EISDIR when the empty string resolves to the
+    # CWD. `path:` is set explicitly so the checkout dir also matches
+    # NCS's internal expectation.
+    - name: nrf
+      repo-path: sdk-nrf
+      path: nrf
+      remote: ncs
+      revision: v3.4.0
+      import: true
+
+  self:
+    # Application lives in the `updater/` subdirectory of the repo (which is
+    # also the west workspace root once `west init -l updater` is run).
+    # After `west update`, siblings zephyr/, modules/, bootloader/, tools/
+    # appear at the workspace root — all gitignored.
+    path: updater
