@@ -5,7 +5,7 @@
    design:
 
      data-theme    light | dark      (absent = follow the system)
-     data-palette  the accent family (absent = green)
+     data-palette  the accent family (absent = amber)
 
    **A palette is only the accent.** The neutrals below are tuned
    for contrast and are deliberately not part of it: seven palettes
@@ -142,7 +142,7 @@
    left on :root — which is why a palette needs no light/dark handling of
    its own. No block here touches a neutral, so nothing competes with the
    mode blocks on specificity. */
-:root                       { --accent: var(--pal-green); }
+:root                       { --accent: var(--pal-amber); }
 :root[data-palette="green"] { --accent: var(--pal-green); }
 :root[data-palette="blue"]  { --accent: var(--pal-blue); }
 :root[data-palette="violet"]{ --accent: var(--pal-violet); }

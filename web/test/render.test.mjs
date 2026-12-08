@@ -431,8 +431,8 @@ if (errors.length) {
     t(`...and data-theme is ${attr ?? "absent"}`, root.dataset.theme === attr,
       String(root.dataset.theme));
     t(`...and ${label} is remembered`,
-      store.getItem("dmu.theme.mode") === (attr ?? "system"),
-      store.getItem("dmu.theme.mode"));
+      store.getItem("gdfu.theme.mode") === (attr ?? "system"),
+      store.getItem("gdfu.theme.mode"));
   }
 
   /* --- the palette menu --- */
@@ -459,7 +459,7 @@ if (errors.length) {
   t("choosing sets data-palette",
     root.dataset.palette === ids[ids.length - 1], root.dataset.palette);
   t("...and remembers it",
-    store.getItem("dmu.theme.palette") === ids[ids.length - 1]);
+    store.getItem("gdfu.theme.palette") === ids[ids.length - 1]);
   t("...and closes the menu", !ctl.querySelector(".theme-menu"));
 
   /* Escape, and a click anywhere else, both have to work — see the note above. */
@@ -490,7 +490,7 @@ if (errors.length) {
 {
   const indexHtml = readFileSync(join(WEB, "index.html"), "utf8");
   const themeSrc = readFileSync(join(WEB, "js/lib/theme.js"), "utf8");
-  const keys = [...themeSrc.matchAll(/= "(dmu\.theme\.[a-z]+)"/g)].map(m => m[1]);
+  const keys = [...themeSrc.matchAll(/= "(gdfu\.theme\.[a-z]+)"/g)].map(m => m[1]);
   t("theme.js declares two storage keys", keys.length === 2, keys.join(","));
   for (const k of keys) {
     t(`index.html bootstraps ${k}`, indexHtml.includes(k));

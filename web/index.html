@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GDFU Updater</title>
 <meta name="description" content="Carry a firmware update to a MeshCore device you cannot reach — flash GDFU bootloaders over GFSK radio, with a config editor, log viewer and file manager.">
-<meta name="theme-color" content="#2e9e6b">
+<meta name="theme-color" content="#8a5c12">
 <!-- The manifest is also what js/lib/pwa.js keys off to decide whether to
      register a service worker: build-single.mjs strips this line, so the
      single-file build skips the worker it has no sw.js for. -->
@@ -30,8 +30,8 @@
      doing nothing, because the module will fix up anything odd a moment later. -->
 <script>
   try {
-    var m = localStorage.getItem("dmu.theme.mode");
-    var p = localStorage.getItem("dmu.theme.palette");
+    var m = localStorage.getItem("gdfu.theme.mode");
+    var p = localStorage.getItem("gdfu.theme.palette");
     if (m === "light" || m === "dark") document.documentElement.dataset.theme = m;
     if (p) document.documentElement.dataset.palette = p;
   } catch (e) { /* storage can throw, not just be empty */ }

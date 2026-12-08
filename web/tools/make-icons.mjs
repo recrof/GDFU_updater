@@ -71,7 +71,7 @@ function encodePng(w, h, rgba) {
 /* --- the mark, in unit coordinates ------------------------------------- */
 
 /* tokens.css --accent / --accent-fg, so the icon matches the running app. */
-const GREEN = [0x2e, 0x9e, 0x6b];
+const TILE = [0x8a, 0x5c, 0x12];   /* --pal-amber, light mode: the default palette */
 const WHITE = [0xff, 0xff, 0xff];
 
 const inRect = (x, y, x0, y0, x1, y1) => x >= x0 && x <= x1 && y >= y0 && y <= y1;
@@ -129,10 +129,10 @@ function render(size, { maskable }) {
       const a = bg / n;
       const m = fg / n;
       const o = (y * size + x) * 4;
-      /* Composite white over green first, then apply the tile's own alpha,
+      /* Composite white over the tile colour first, then apply the tile's own alpha,
        * so the glyph never bleeds outside the rounded corners. */
       for (let c = 0; c < 3; c++) {
-        px[o + c] = Math.round((GREEN[c] * (a - m) + WHITE[c] * m) / (a || 1));
+        px[o + c] = Math.round((TILE[c] * (a - m) + WHITE[c] * m) / (a || 1));
       }
       px[o + 3] = Math.round(a * 255);
     }

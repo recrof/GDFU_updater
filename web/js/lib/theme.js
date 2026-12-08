@@ -27,8 +27,8 @@
  */
 
 /** Storage keys. Mirrored in index.html's inline bootstrap — see above. */
-export const KEY_MODE = "dmu.theme.mode";
-export const KEY_PALETTE = "dmu.theme.palette";
+export const KEY_MODE = "gdfu.theme.mode";
+export const KEY_PALETTE = "gdfu.theme.palette";
 
 /** `system` follows the OS; the other two override it. */
 export const MODES = ["system", "light", "dark"];
@@ -63,7 +63,7 @@ export const PALETTES = [
 ];
 
 export const DEFAULT_MODE = "system";
-export const DEFAULT_PALETTE = "green";
+export const DEFAULT_PALETTE = "amber";
 
 function read(key) {
   try { return localStorage.getItem(key); } catch { return null; }
