@@ -177,9 +177,21 @@ if (!existsSync(merged)) {
   console.log(`        merged.hex: ${totalBytes(c)} bytes, ` +
               `0x${lo.toString(16)}..0x${hi.toString(16)}, ${c.length} chunk(s)`);
   t("real image parses", totalBytes(c) > 0);
-  t("starts at 0 (has a reset vector)", lo === 0, `0x${lo.toString(16)}`);
-  t("reaches slot0 (has an application)", hi >= 0x10000);
-  t("stays clear of storage_partition", hi < 0x1d1000, `0x${hi.toString(16)}`);
+  /* Where each image links, from the build itself: MCUboot sits above the
+   * UF2 bootloader's SoftDevice (0x26000/0x27000), not at 0, and the
+   * application at slot0. */
+  const loadOffset = (image) => {
+    const cfg = join(ROOT, "updater", "build", image, "zephyr", ".config");
+    const m = existsSync(cfg) &&
+      readFileSync(cfg, "utf8").match(/^CONFIG_FLASH_LOAD_OFFSET=(0x[0-9a-f]+)/mi);
+    return m ? parseInt(m[1], 16) : null;
+  };
+  const bootAt = loadOffset("mcuboot"), slot0At = loadOffset("updater");
+  t("starts where MCUboot links", bootAt !== null && lo === bootAt,
+    `0x${lo.toString(16)} vs 0x${(bootAt ?? 0).toString(16)}`);
+  t("reaches slot0 (has an application)", slot0At !== null && hi > slot0At);
+  /* 0xF4000: the Adafruit/OTAFIX UF2 bootloader on every board here. */
+  t("stays clear of the UF2 bootloader", hi <= 0xF4000, `0x${hi.toString(16)}`);
   t("every write piece is word-aligned in length",
     splitForWrite(c, 1024, 1024).map(padToWords).every(p => p.bytes.length % 4 === 0));
 }
