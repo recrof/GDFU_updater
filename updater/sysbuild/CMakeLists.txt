@@ -38,9 +38,30 @@ set(BOARD_ROOT "${APP_DIR}" CACHE STRING "" FORCE)
 # cleanly; the only thing that noticed last time was merge_hex.py's overlap
 # check, and only because the merge happens to be part of the build. A new
 # board must not be able to reach that state by omission.
+#
+# The one exception is a board whose own sysbuild fragment (below) turns
+# MCUboot off with an explicit `SB_CONFIG_BOOTLOADER_NONE=y` line: there is
+# no bootloader image to place (the Heltec T096, whose internal flash cannot
+# hold two slots and a filesystem). Read from the file, not from Kconfig,
+# because this decision has to be made before find_package(Sysbuild) runs it.
 string(REGEX REPLACE "/.*" "" APP_BOARD_NAME "${BOARD}")
 set(APP_MCUBOOT_OVERLAY "${CMAKE_CURRENT_LIST_DIR}/mcuboot_${APP_BOARD_NAME}.overlay")
-if(NOT EXISTS "${APP_MCUBOOT_OVERLAY}")
+set(APP_SB_CONF "${CMAKE_CURRENT_LIST_DIR}/sysbuild_${APP_BOARD_NAME}.conf")
+set(APP_NO_MCUBOOT FALSE)
+if(EXISTS "${APP_SB_CONF}")
+  file(STRINGS "${APP_SB_CONF}" APP_SB_NO_MCUBOOT
+       REGEX "^SB_CONFIG_BOOTLOADER_NONE=y[ \t]*$")
+  if(APP_SB_NO_MCUBOOT)
+    set(APP_NO_MCUBOOT TRUE)
+  endif()
+endif()
+if(APP_NO_MCUBOOT)
+  if(EXISTS "${APP_MCUBOOT_OVERLAY}")
+    message(FATAL_ERROR
+      "${APP_SB_CONF} turns MCUboot off, but ${APP_MCUBOOT_OVERLAY} exists. "
+      "One of the two is stale; a board either has MCUboot or it does not.")
+  endif()
+elseif(NOT EXISTS "${APP_MCUBOOT_OVERLAY}")
   message(FATAL_ERROR
     "No MCUboot devicetree overlay for board '${APP_BOARD_NAME}'.\n"
     "Expected ${APP_MCUBOOT_OVERLAY}. Porting to a new board means telling "
@@ -48,8 +69,10 @@ if(NOT EXISTS "${APP_MCUBOOT_OVERLAY}")
     "that it silently links over something else."
   )
 endif()
-set(mcuboot_DTC_OVERLAY_FILE "${APP_MCUBOOT_OVERLAY}" CACHE INTERNAL
-    "MCUboot partition geometry, selected per board")
+if(NOT APP_NO_MCUBOOT)
+  set(mcuboot_DTC_OVERLAY_FILE "${APP_MCUBOOT_OVERLAY}" CACHE INTERNAL
+      "MCUboot partition geometry, selected per board")
+endif()
 
 # Optional companion Kconfig fragment, same per-board naming. Unlike the
 # overlay this one is genuinely optional: a board only needs it when the

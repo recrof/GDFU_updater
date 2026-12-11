@@ -1,0 +1,81 @@
+/*
+ * Seeed XIAO ESP32S3 + Wio-SX1262 (`xiao_esp32s3/esp32s3/procpu`).
+ *
+ * Not yet run on hardware. Everything below that touches the radio is taken
+ * from MeshCore's `variants/xiao_s3_wio` (P_LORA_* / SX126X_* defines) and
+ * ZephCore's overlay for the same kit.
+ *
+ * What the board already provides and this file therefore does not:
+ *   - the console: `usb_serial`, the S3's USB-Serial-JTAG, up before main();
+ *   - the radios: `&esp32_bt_hci` is okay (`&wifi` too, unused here);
+ *   - the flash: one internal 8 MB part, XIAO-mapped. No external SPI NOR.
+ *   - SPI2 with SCK GPIO7, MISO GPIO8, MOSI GPIO9 (D8/D9/D10), which is
+ *     where the Wio-SX1262 connects. Chip select is not in the pinctrl.
+ *
+ * What this adds: the partition table (esp32s3_partitions.dtsi replaces the
+ * board's 4 MB one), the SX1262 node, the LED.
+ */
+
+#include <zephyr/dt-bindings/lora/sx126x.h>
+
+#include "../common.dtsi"
+#include "../esp32s3_partitions.dtsi"
+
+/ {
+	chosen {
+		/* The application lives in slot0; MCUboot's own image overrides
+		 * this to boot_partition (sysbuild/mcuboot_xiao_esp32s3.overlay). */
+		zephyr,code-partition = &slot0_partition;
+	};
+
+	aliases {
+		lora0 = &lora0;
+		status-led = &status_led;
+		/* The board's `led0` is GPIO21, which on the Wio-SX1262 kit is
+		 * also the user button (MeshCore: PIN_USER_BTN=21). Driving a
+		 * pin that a switch can pull to ground is a contention the LED
+		 * does not need; the kit's own status LED is GPIO48. */
+		/delete-property/ led0;
+	};
+
+	leds {
+		/delete-node/ led_0;
+
+		status_led: led_status {
+			gpios = <&gpio1 16 GPIO_ACTIVE_HIGH>;	/* GPIO48 */
+			label = "Status LED";
+		};
+	};
+};
+
+/*
+ * SX1262 on SPI2. Pins from MeshCore variants/xiao_s3_wio:
+ *   NSS GPIO41, DIO1 GPIO39, BUSY GPIO40, RESET GPIO42, RXEN GPIO38.
+ * GPIO32..53 are `gpio1` pins 0..21, so GPIO41 is gpio1 pin 9, and so on.
+ *
+ * DIO2 drives the TX side of the RF switch (SX126X_DIO2_AS_RF_SWITCH) and
+ * RXEN is the MCU-driven RX side. The TCXO is powered from DIO3 at 1.8 V
+ * (SX126X_DIO3_TCXO_VOLTAGE=1.8). A wrong value in either of these two
+ * fails as "no target found", not as an error.
+ */
+&spi2 {
+	cs-gpios = <&gpio1 9 GPIO_ACTIVE_LOW>;			/* GPIO41 NSS */
+
+	lora0: lora@0 {
+		compatible = "semtech,sx1262";
+		reg = <0>;
+		spi-max-frequency = <8000000>;
+
+		reset-gpios = <&gpio1 10 GPIO_ACTIVE_LOW>;	/* GPIO42 */
+		busy-gpios = <&gpio1 8 GPIO_ACTIVE_HIGH>;	/* GPIO40 */
+		dio1-gpios = <&gpio1 7 (GPIO_PULL_DOWN | GPIO_ACTIVE_HIGH)>;	/* GPIO39 */
+		rx-enable-gpios = <&gpio1 6 GPIO_ACTIVE_HIGH>;	/* GPIO38 RXEN */
+		dio2-tx-enable;
+		dio3-tcxo-voltage = <SX126X_DIO3_TCXO_1V8>;
+		/* 5 ms, as the same module on xiao_ble_wio. The SX1262 drops the
+		 * TCXO in STDBY_RC, so this delay is paid on every TX->RX turn;
+		 * 10 ms here made the receiver miss SET_TX_POWER's prompt ACK. */
+		tcxo-power-startup-delay-ms = <5>;
+		rx-boosted;
+	};
+};

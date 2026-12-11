@@ -1,15 +1,19 @@
 /*
- * LittleFS bring-up on the external flash. The `automount` property on
- * the fstab node in DTS does most of the work — Zephyr mounts /lfs1 at
- * boot before main() runs. This module's job is only to (a) confirm the
- * mount succeeded, (b) seed a default /lfs1/config.txt on first boot so
- * the SMP fs_mgmt browser has something to show.
+ * LittleFS bring-up on /lfs1. The `automount` property on the fstab node in
+ * DTS does most of the work — Zephyr mounts /lfs1 at boot before main() runs.
+ * On boards whose `lfs1` node points at an optional external flash while also
+ * defining an internal `lfs_partition` (e.g. RAK4631 with optional RAK15001),
+ * if the external automount failed we fall back to mounting `lfs_partition`
+ * at the same /lfs1 mount point. This module then confirms the mount and
+ * seeds a default /lfs1/config.txt on first boot so the SMP fs_mgmt browser
+ * has something to show.
  */
 
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/fs/fs.h>
 #include <zephyr/fs/littlefs.h>
+#include <zephyr/storage/flash_map.h>
 #include <errno.h>
 #include <string.h>
 #include "app.h"
@@ -17,6 +21,15 @@
 LOG_MODULE_REGISTER(storage, LOG_LEVEL_INF);
 
 #define MOUNT_POINT "/lfs1"
+
+#define LFS1_NODE DT_NODELABEL(lfs1)
+#define HAS_INTERNAL_FALLBACK \
+	(DT_NODE_EXISTS(DT_NODELABEL(lfs_partition)) && \
+	 !DT_SAME_NODE(DT_PHANDLE(LFS1_NODE, partition), DT_NODELABEL(lfs_partition)))
+
+#if HAS_INTERNAL_FALLBACK
+FS_FSTAB_DECLARE_ENTRY(LFS1_NODE);
+#endif
 
 /* Keep in step with APP_CONFIG_PATH in config.h — this file creates it, that
  * one reads it. Lowercase everywhere: LittleFS is case-sensitive, so one
@@ -74,13 +87,37 @@ int storage_init(void)
 	 * the cheapest probe available.
 	 */
 	struct fs_statvfs st;
+	const char *backing = "primary";
 	int rc = fs_statvfs(MOUNT_POINT, &st);
+#if HAS_INTERNAL_FALLBACK
+	if (rc != 0) {
+		LOG_WRN("external LittleFS mount unavailable (rc=%d) — "
+			"falling back to internal flash", rc);
+		struct fs_mount_t *mp = &FS_FSTAB_ENTRY(LFS1_NODE);
+		struct fs_littlefs *lfs = mp->fs_data;
+
+		/* Clear geometry that a failed primary attempt may have
+		 * populated so littlefs_init_cfg() queries the internal
+		 * flash's erase-block and partition size fresh. */
+		lfs->cfg.block_size = 0;
+		lfs->cfg.block_count = 0;
+		mp->storage_dev = (void *)DT_PARTITION_ID(DT_NODELABEL(lfs_partition));
+
+		rc = fs_mount(mp);
+		if (rc == 0) {
+			backing = "internal fallback";
+			rc = fs_statvfs(MOUNT_POINT, &st);
+		}
+	} else {
+		backing = "external";
+	}
+#endif
 	if (rc) {
 		LOG_ERR("statvfs %s rc=%d — LittleFS mount failed", MOUNT_POINT, rc);
 		return rc;
 	}
-	LOG_INF("LittleFS mounted at %s (blocks=%lu bfree=%lu bsize=%lu)",
-		MOUNT_POINT, (unsigned long)st.f_blocks,
+	LOG_INF("LittleFS mounted at %s (%s, blocks=%lu bfree=%lu bsize=%lu)",
+		MOUNT_POINT, backing, (unsigned long)st.f_blocks,
 		(unsigned long)st.f_bfree, (unsigned long)st.f_bsize);
 
 	return seed_default_config();

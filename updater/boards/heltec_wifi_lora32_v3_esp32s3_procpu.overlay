@@ -1,0 +1,164 @@
+/*
+ * Heltec WiFi LoRa 32 V3 (`heltec_wifi_lora32_v3/esp32s3/procpu`).
+ *
+ * NOT RUN ON HARDWARE. Built as the WSL3 (proven) plus the one-button
+ * display of the Heltec V4 (proven on the R8). The V3 is the WSL3's module
+ * — ESP32-S3FN8, 8 MB in the package, no PSRAM, SX1262 on SPI2 with the
+ * same pins, CP2102 on UART0, white LED GPIO35, 100k/390k battery divider
+ * on GPIO1 gated by GPIO37 — with a 128x64 SSD1306 on I2C (SDA 17, SCL 18,
+ * RST 21) behind Vext (GPIO36), and the PRG button on GPIO0.
+ *
+ * Upstream's board devicetree already has the radio, the OLED (on a
+ * `power-domain-gpio` Vext, which without CONFIG_PM_DEVICE is switched on
+ * at init, before the display) and the button. What this file does:
+ *
+ *   - the shared partition table, and 8 MB restated (MCUboot overlay too);
+ *   - DIO1 pull-down and RX-boosted gain, which upstream omits;
+ *   - the LED as a plain GPIO `status-led` instead of LEDC PWM;
+ *   - the battery path fixed as on the WSL3 (Trap 1b);
+ *   - the one-button input model for ui.c, as on the Heltec V4.
+ */
+
+#include <zephyr/dt-bindings/adc/adc.h>
+#include <zephyr/dt-bindings/input/input-event-codes.h>
+
+#include "../common.dtsi"
+#include "../esp32s3_partitions.dtsi"
+
+/delete-node/ &{/pwmleds};
+
+/ {
+	chosen {
+		/* The application lives in slot0; MCUboot's own image overrides
+		 * this to boot_partition. */
+		zephyr,code-partition = &slot0_partition;
+		/* Upstream's, restated: CONFIG_APP_UI keys on it, and
+		 * ui-input.test.mjs (which cannot read upstream's board files
+		 * in CI) finds display boards by it. */
+		zephyr,display = &ssd1306_128x64;
+	};
+
+	aliases {
+		status-led = &status_led;
+		battery-voltage = "/vbatt";
+		/* The LED is a plain GPIO below, not an LEDC channel. */
+		/delete-property/ pwm-led0;
+		/delete-property/ led0;
+	};
+
+	leds {
+		/* Upstream's led0 is the same pin; one node per pin. */
+		/delete-node/ led;
+
+		/* The board's white LED, GPIO35 (gpio1 pin 3), active high. */
+		status_led: led_status {
+			gpios = <&gpio1 3 GPIO_ACTIVE_HIGH>;
+			label = "Status LED";
+		};
+	};
+
+	/*
+	 * One key, two actions, as on the Heltec V4 (notes/boards.md):
+	 *
+	 *   short press (released before 600 ms)  -> next item, wrapping
+	 *   long press  (held 600 ms)             -> select
+	 */
+	ui_longpress: ui-longpress {
+		compatible = "zephyr,input-longpress";
+		input = <&{/buttons}>;
+		input-codes = <INPUT_KEY_0>;
+		short-codes = <INPUT_KEY_DOWN>;
+		long-codes = <INPUT_KEY_ENTER>;
+		long-delay-ms = <600>;
+	};
+};
+
+/* PRG, GPIO0. Upstream's code, restated so the long-press node above and
+ * the key it listens for are written in one file. */
+&button0 {
+	zephyr,code = <INPUT_KEY_0>;
+};
+
+/* GPIO35 was claimed by LEDC for the PWM LED. */
+&ledc0 {
+	status = "disabled";
+};
+
+&flash0 {
+	reg = <0x0 DT_SIZE_M(8)>;
+};
+
+/* DIO1 pull-down and RX-boosted gain, which upstream's node omits. */
+&lora0 {
+	dio1-gpios = <&gpio0 14 (GPIO_PULL_DOWN | GPIO_ACTIVE_HIGH)>;
+	rx-boosted;
+};
+
+/* The OLED is powered by Vext, switched on by upstream's `vext_ctrl` power
+ * domain just before the display driver starts. The SSD1306's
+ * `ready-time-ms` is an absolute uptime (K_TIMEOUT_ABS_MS), already past by
+ * then, so it does not cover the panel's power-up; the domain's own startup
+ * delay does. */
+&vext_ctrl {
+	startup-delay-us = <100000>;
+};
+
+/* 100 kHz with the pads' own pull-ups as well. Upstream runs 400 kHz with no
+ * bias, relying on the V3's on-board resistors; a WSL3 with an SSD1306
+ * module on jumper wires (the same signals: SDA 17, SCL 18 on J3.12/J3.9,
+ * power from Ve) held the bus busy after the first frame at 400 kHz. A full
+ * 1 KB frame at 100 kHz is ~0.1 s. */
+&i2c0 {
+	clock-frequency = <I2C_BITRATE_STANDARD>;
+};
+
+&i2c0_default {
+	group1 {
+		bias-pull-up;
+	};
+};
+
+/*
+ * ---- Battery (as the WSL3, which reads correctly on hardware) -----------
+ *
+ * 100k / 390k from VBAT to GPIO1 = ADC unit 1 channel 0 = `&adc0`.
+ * Upstream's `vbatt` points at `&adc1` channel 0, GPIO11 — the SX1262's
+ * MISO.
+ *
+ * GPIO37 gates the divider, active low (MeshCore PIN_ADC_CTRL_ACTIVE=LOW;
+ * proven on the WSL3). MeshCore auto-detects an inverted gate on boards
+ * after V3.2; on one of those this reads ~0 mV or garbage, never harms.
+ * Upstream drives the same pin from an unused `adc_ctrl` power domain;
+ * disabled so the divider owns it.
+ */
+&adc_ctrl {
+	status = "disabled";
+};
+
+&adc1 {
+	status = "disabled";
+};
+
+&adc0 {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	channel@0 {
+		reg = <0>;
+		zephyr,gain = "ADC_GAIN_1";
+		zephyr,reference = "ADC_REF_INTERNAL";
+		zephyr,acquisition-time = <ADC_ACQ_TIME_DEFAULT>;
+		zephyr,resolution = <12>;
+	};
+};
+
+&{/vbatt} {
+	io-channels = <&adc0 0>;
+	output-ohms = <100000>;
+	full-ohms = <(100000 + 390000)>;
+	power-gpios = <&gpio1 5 GPIO_ACTIVE_LOW>;	/* GPIO37 */
+	power-on-sample-delay-us = <1000>;
+	/* adc_esp32 refuses a sequence with `calibrate` set (-ENOTSUP). */
+	skip-calibration;
+};

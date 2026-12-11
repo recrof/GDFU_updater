@@ -1,0 +1,13 @@
+# Heltec WiFi LoRa 32 V4, R8 hardware variant (ESP32-S3R8, 16 MB flash,
+# 8 MB octal PSRAM, SX1262 + KCT8103L front end, SSD1306 OLED).
+#
+# Not in the pinned Zephyr tree (upstream has the V3 only), so it is a custom
+# board here, ported from ZephCore's out-of-tree definition (MIT) and cut to
+# what the updater drives. Why a board of its own rather than an overlay on
+# heltec_wifi_lora32_v3: notes/boards.md, "Heltec WiFi LoRa 32 V4 R8".
+board:
+  name: heltec_wifi_lora32_v4_r8
+  full_name: Heltec WiFi LoRa 32 V4 (R8)
+  vendor: heltec
+  socs:
+    - name: esp32s3

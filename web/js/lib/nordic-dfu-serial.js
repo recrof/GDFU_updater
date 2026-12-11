@@ -103,9 +103,10 @@ const POLL_MS = 200;
  * caller checks the image's own start against the board's entry instead.
  *
  * Both numbers match what `updater/nrf52840_partitions.dtsi` and
- * `updater/rak4631_partitions.dtsi` start MCUboot at, which is why
- * `merged.hex` can be sent as-is; `nordic-dfu-serial.test.mjs` holds each
- * entry to its fragment.
+ * `updater/rak4631_partitions.dtsi` start MCUboot at (and where
+ * `updater/heltec_t096_partitions.dtsi`, which has no MCUboot, starts the
+ * application), which is why `merged.hex` can be sent as-is;
+ * `nordic-dfu-serial.test.mjs` holds each entry to its fragment.
  *
  * **Either resolves to 0x1000 on a board whose SoftDevice has been erased**,
  * and then the image lands a SoftDevice low, flashes cleanly and boots
@@ -154,6 +155,10 @@ export const BOOTLOADERS = {
   xiao_ble: bootloader(0x27000, "S140 7.3.0"),
   wio_tracker_l1: bootloader(0x27000, "S140 7.3.0"),
   rak4631: bootloader(0x26000, "S140 6.1.1"),
+  /* Heltec's build, read off a T096 (USB "Heltec AutoMation" / "Tracker",
+   * 239A:0071) and flashed at 0x26000; it boots. heltec_t096_partitions.dtsi
+   * has no MCUboot, so this is where the application itself starts. */
+  heltec_t096: bootloader(0x26000, "S140 6.1.1"),
 };
 
 export const boardName = (target) => String(target ?? "").split("/")[0];

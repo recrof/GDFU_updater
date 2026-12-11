@@ -1,0 +1,46 @@
+/*
+ * Devicetree overlay for the MCUboot image on heltec_wifi_lora32_v4.
+ *
+ * Selected by updater/sysbuild/CMakeLists.txt. Same jobs as the other
+ * ESP32-S3 boards' (see mcuboot_heltec_wireless_stick_lite_v3.overlay for
+ * the long version): the application's partition table, MCUboot linked
+ * into boot_partition, and nothing that needs threads.
+ *
+ * NOT RUN ON HARDWARE.
+ */
+#include "../esp32s3_partitions.dtsi"
+
+/ {
+	chosen {
+		zephyr,code-partition = &boot_partition;
+	};
+};
+
+/* 16 MB: the board dts says so too. This image's header is the one the
+ * flash driver believes, so it is stated here as well as in the app
+ * overlay. */
+&flash0 {
+	reg = <0x0 DT_SIZE_M(16)>;
+};
+
+/* As the application overlay: LittleFS to the end of the 16 MB part. MCUboot
+ * never touches it; stated so the two images read one table. */
+&lfs_partition {
+	reg = <0x003b0000 DT_SIZE_K(12608)>;
+};
+
+/* MCUboot builds without threads. The SPI driver (spi_context's lock) does
+ * not compile there, and the I2C bus and the display behind it have no
+ * business in a bootloader. The FEM and Vext hogs stay: they are plain GPIO
+ * writes, and powering the front end early does no harm. */
+&lora0 {
+	status = "disabled";
+};
+
+&spi2 {
+	status = "disabled";
+};
+
+&i2c0 {
+	status = "disabled";
+};

@@ -3,28 +3,29 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  *
- * Shared by the application image and the MCUboot image, the same reasoning as
- * nrf52840_partitions.dtsi and rram_partitions.dtsi: sysbuild builds MCUboot
- * as its own Zephyr image with its own devicetree, so one fragment is what
- * stops the two disagreeing about where the slots are.
+ * **No MCUboot, and so no second slot.** The RAK4631 core has no onboard
+ * external flash; a RAK15001 WisBlock module (2 MB GD25Q16 on QSPI) is
+ * optional. With no MCUboot, internal flash above the application holds a
+ * 544 KB LittleFS fallback partition: at boot the firmware tries the 2 MB
+ * external flash first and falls back to this internal partition if the
+ * RAK15001 is absent (src/storage.c).
  *
- * ---- Why this is not nrf52840_partitions.dtsi --------------------------
+ * The trade-off is the same as the Heltec T096 (heltec_t096_partitions.dtsi):
+ * **the updater cannot update itself over Bluetooth on this board**
+ * (img_mgmt has no slot to write; boards/rak4631.conf turns it off and the
+ * web client says why). Updates go through the stock Adafruit/RAK UF2
+ * bootloader over USB (drag-and-drop UF2, or serial DFU from the web client).
+ * Both write only the application's pages, so anything in the internal
+ * LittleFS partition survives an update.
  *
- * Same SoC, same bootloader family, **different application start**, and the
- * difference is not ours to choose. Adafruit's bootloader hands the region
- * above the MBR and SoftDevice to the application, and the RAK4631's
- * bootloader is built against **SoftDevice S140 6.1.1** where the XIAO
- * nRF52840's is built against 7.3.0:
+ * ---- Why 0x26000 (not nrf52840_partitions.dtsi's 0x27000) --------------
+ *
+ * Adafruit's bootloader hands the region above the MBR and SoftDevice to the
+ * application, and the RAK4631's bootloader is built against **SoftDevice
+ * S140 6.1.1** where the XIAO nRF52840's is built against 7.3.0:
  *
  *     RAK4631   MCU_SUB_VARIANT=nrf52840 -> SD_VERSION 6.1.1 -> 0x26000
  *     XIAO      (Seeed ship 7.3.0)                           -> 0x27000
- *
- * Both numbers were read out of sources rather than assumed: the RAK figure
- * from `Adafruit_nRF52_Bootloader` (the OTAFIX fork RAK ships, whose Makefile
- * defaults SD_VERSION to 6.1.1 for this part) and confirmed twice over — by
- * the linker script the previous Arduino updater used for this board
- * (`ORIGIN = 0x26000`), and by Zephyr's own
- * `nrf52840_partition_uf2_sdv6.dtsi`, which describes exactly this layout.
  *
  * **4 KB is a whole flash page, so getting it wrong is not a rounding error.**
  * An image linked for 0x27000 and started at 0x26000 begins executing 4 KB
@@ -32,35 +33,30 @@
  *
  * ---- The table ---------------------------------------------------------
  *
- *   0x026000   40K  boot_partition   MCUboot, chainloaded by the UF2 loader
- *   0x030000  388K  slot0_partition  (image-0)
- *   0x091000  388K  slot1_partition  (image-1)
- *   0x0F2000    8K  (slack)
- *   0x0F4000   48K  the UF2 bootloader  unchanged
+ *   0x000000  152K  SoftDevice S140 6.1.1   (MBR + SD, the bootloader's)
+ *   0x026000  280K  code_partition          the application
+ *   0x06C000  544K  lfs_partition           internal LittleFS fallback
+ *   0x0F4000   48K  the UF2 bootloader      untouched
  *
- * 388 KB slots deliberately match the XIAO nRF52840's rather than growing to
- * fill the extra 4 KB this board starts with. The two nRF52840 boards then
- * have one image-size limit between them instead of two that differ by a page
- * — and "does the image still fit" is a question worth having one answer to.
- * The remaining 8 KB is slack above slot1; slots must be equal and
- * page-aligned, and 0xC4000 does not halve onto a 4 KB boundary.
+ * **What 544 KB holds.** 136 blocks of 4 KB. A 450 KB package is ~114 of
+ * them; littlefs keeps 4 for its superblock and root directory, config.txt
+ * one; logs are trimmed to 2 x 16 KB on this board (boards/rak4631.conf),
+ * 8 more. That leaves ~9 blocks free beside the largest package seen, and
+ * room for one package at a time when no RAK15001 is fitted. With a RAK15001
+ * installed, /lfs1 mounts on the 2 MB external flash instead (~4 packages).
+ *
+ * The top 40 KB of lfs_partition (0xEA000..0xF4000) is what the bootloader
+ * calls DFU_APP_DATA_RESERVED: it never erases it during a serial DFU. Below
+ * that it erases only as many pages as the incoming image has, from 0x26000,
+ * so an image that fits code_partition leaves LittleFS alone either way.
  *
  * ---- What this deletes and why -----------------------------------------
  *
  * The RAK4631 board includes `nordic/nrf52840_partition.dtsi`, which is the
  * table for a board whose *only* bootloader is MCUboot at address 0. Every
- * node in it is in the wrong place here, `boot_partition` most of all: MCUboot
- * links at whatever `boot_partition` says, and at 0x0 that is on top of the
- * MBR and SoftDevice the UF2 bootloader is still using. Both images would
- * still build.
- *
- * `storage_partition` is deleted rather than kept for the same reason it was
- * dropped on the XIAO: `CONFIG_SETTINGS_FILE` points at a path that does not
- * exist on this device, nothing in updater/src/ calls settings_*, and
- * BT_SETTINGS is off. There was never anything on it.
- *
- * Firmware bundles do not live in flash0 at all — they are on the 2 MB
- * GD25Q16 on the RAK15001, which is what makes 388 KB slots workable.
+ * node in it is in the wrong place here, so all four are deleted and
+ * replaced. `storage_partition` is dropped: nothing calls settings_*, and
+ * BT_SETTINGS is off.
  */
 
 /delete-node/ &boot_partition;
@@ -70,17 +66,6 @@
 
 &flash0 {
 	partitions {
-		/*
-		 * The stock table this replaces uses `zephyr,mapped-partition`
-		 * on each child and leaves the parent bare. Ours is
-		 * `fixed-partitions`, matching every other board here — and it
-		 * is not cosmetic: NCS's `dt_partition_addr()` (used by
-		 * zip.cmake to place the DFU package) accepts a mapped
-		 * partition or a `fixed-partitions` subpartition and nothing
-		 * else. Redefining the children without saying which kind they
-		 * are fails configuration with "Node is not a (mapped)
-		 * partition or subpartition", pointing at slot0.
-		 */
 		compatible = "fixed-partitions";
 		#address-cells = <1>;
 		#size-cells = <1>;
@@ -98,19 +83,14 @@
 			reg = <0x00000000 0x00026000>;
 		};
 
-		boot_partition: partition@26000 {
-			label = "mcuboot";
-			reg = <0x00026000 DT_SIZE_K(40)>;
+		code_partition: partition@26000 {
+			label = "app";
+			reg = <0x00026000 DT_SIZE_K(280)>;
 		};
 
-		slot0_partition: partition@30000 {
-			label = "image-0";
-			reg = <0x00030000 DT_SIZE_K(388)>;
-		};
-
-		slot1_partition: partition@91000 {
-			label = "image-1";
-			reg = <0x00091000 DT_SIZE_K(388)>;
+		lfs_partition: partition@6c000 {
+			label = "littlefs_storage";
+			reg = <0x0006c000 DT_SIZE_K(544)>;
 		};
 
 		/* The Adafruit UF2 bootloader. Read-only and never written by

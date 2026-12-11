@@ -1,5 +1,7 @@
 /*
- * The on-device UI: a 128x64 monochrome display and a five-way joystick.
+ * The on-device UI: a 128x64 monochrome display (or a larger panel, the
+ * grid centred on it: the Heltec T096's 160x80 TFT, shown as 1-bit by
+ * display_mono_tft.c) and either a five-way joystick or a single button.
  *
  * Three jobs, and only three, because they are the ones that let a GDFU run
  * happen with no phone at all:
@@ -22,6 +24,23 @@
  * Text only, 6x8 (ui_font.c): 21 columns by 8 rows. Logs are not shown —
  * 21 columns is too narrow for them to be read — but a failure names its
  * result, which is the line an operator acts on.
+ *
+ * **Two input models, chosen by the devicetree.**
+ *
+ *   joystick    (Wio Tracker L1) Up/Down move, Right or Press go forward,
+ *               Left goes back; Press alone starts a run, Left twice stops
+ *               one.
+ *   one button  (Heltec V3/V4, T096) the board has one key, and its devicetree turns
+ *               it into two codes with a `zephyr,input-longpress` node: a
+ *               short press moves to the next row, wrapping; a long press
+ *               selects, and is reported the moment the hold is long enough,
+ *               before the release. Where the joystick has Left, the list
+ *               has a "< Back" row (FILES), or a Cancel row (CONFIRM); a run
+ *               stops with two long presses.
+ *
+ * A board gets the one-button model by declaring an enabled
+ * `zephyr,input-longpress` node; the codes are read from it, so they are
+ * named once.
  */
 
 #include <zephyr/kernel.h>
@@ -65,6 +84,22 @@ LOG_MODULE_REGISTER(ui, LOG_LEVEL_INF);
 /* Two presses of Left within this window stop a run: one is a slip. */
 #define STOP_ARM_MS  3000
 
+#define LONGPRESS_NODE DT_COMPAT_GET_ANY_STATUS_OKAY(zephyr_input_longpress)
+#define ONE_BUTTON     DT_NODE_EXISTS(LONGPRESS_NODE)
+
+#if ONE_BUTTON
+BUILD_ASSERT(DT_PROP_LEN(LONGPRESS_NODE, input_codes) == 1 &&
+	     DT_NODE_HAS_PROP(LONGPRESS_NODE, short_codes),
+	     "the one-button UI wants one key with a short and a long code");
+/* What the board's longpress filter reports for its one key. */
+#define KEY_NEXT ((uint16_t)DT_PROP_BY_IDX(LONGPRESS_NODE, short_codes, 0))
+#define KEY_OK   ((uint16_t)DT_PROP_BY_IDX(LONGPRESS_NODE, long_codes, 0))
+#define HOLD_MS  DT_PROP(LONGPRESS_NODE, long_delay_ms)
+/* CONFIRM's two rows. Cancel first: the cursor starts there, so starting a
+ * run takes a tap and then a hold, never a hold that went on too long. */
+enum { CONFIRM_CANCEL, CONFIRM_START, CONFIRM_ROWS };
+#endif
+
 enum screen { S_TARGETS, S_FILES, S_CONFIRM, S_RUN };
 
 struct file_row {
@@ -104,18 +139,32 @@ static void on_input(struct input_event *evt, void *user_data)
 	}
 	uint16_t code = evt->code;
 
+#if ONE_BUTTON
+	/* Only the filter's two codes. The key's own press arrives too (the
+	 * filter listens to it, it does not swallow it); taken as a key, it
+	 * would wake a blank display and let the short code that follows on
+	 * release act, and a wake is not an action. */
+	if (code != KEY_NEXT && code != KEY_OK) {
+		return;
+	}
+#endif
 	(void)k_msgq_put(&s_keys, &code, K_NO_WAIT);
 }
 INPUT_CALLBACK_DEFINE(NULL, on_input, NULL);
 
 /* ---- Drawing ----------------------------------------------------------- */
 
+/* Where the 21x8 grid starts. 0,0 on a 128x64 panel, as it always was;
+ * centred on a larger one (the T096's 160x80 TFT: 16,8). Set once, in
+ * ui_thread(), from the display's own size. */
+static uint16_t s_x0, s_y0;
+
 static void text(int row, const char *s)
 {
 	char line[COLS + 1];
 
 	snprintf(line, sizeof(line), "%s", s);
-	cfb_print(disp, line, 0, row * ROW_H);
+	cfb_print(disp, line, s_x0, s_y0 + row * ROW_H);
 }
 
 static void textf(int row, const char *fmt, ...)
@@ -126,12 +175,12 @@ static void textf(int row, const char *fmt, ...)
 	va_start(ap, fmt);
 	vsnprintf(line, sizeof(line), fmt, ap);
 	va_end(ap);
-	cfb_print(disp, line, 0, row * ROW_H);
+	cfb_print(disp, line, s_x0, s_y0 + row * ROW_H);
 }
 
 static void invert_row(int row)
 {
-	cfb_invert_area(disp, 0, row * ROW_H, COLS * 6, ROW_H);
+	cfb_invert_area(disp, s_x0, s_y0 + row * ROW_H, COLS * 6, ROW_H);
 }
 
 static void note(const char *msg)
@@ -340,7 +389,7 @@ static void draw_targets(void)
 			text(3, "beacons...");
 			text(5, "Target: 'start ota'");
 		}
-		footer("");
+		footer(ONE_BUTTON ? "tap=next hold=select" : "");
 		return;
 	}
 	list_clamp(s_ntargets);
@@ -356,8 +405,21 @@ static void draw_targets(void)
 	const struct survey_row *r = &s_targets[s_sel];
 	char hint[32];   /* text() cuts it to the panel */
 
-	snprintf(hint, sizeof(hint), "%d dBm  x%u  >file", r->rssi, r->count);
+	snprintf(hint, sizeof(hint), ONE_BUTTON ? "%d dBm  x%u  hold:ok" : "%d dBm  x%u  >file",
+		 r->rssi, r->count);
 	footer(hint);
+}
+
+/* FILES' rows: the files, and on a one-button board a last "< Back" row,
+ * which stands in for the joystick's Left. */
+static size_t file_rows(void)
+{
+	return s_nfiles + (ONE_BUTTON ? 1 : 0);
+}
+
+static bool on_back_row(void)
+{
+	return ONE_BUTTON && s_sel == (int)s_nfiles;
 }
 
 static void draw_files(void)
@@ -367,21 +429,38 @@ static void draw_files(void)
 		text(2, "No .zip in /lfs1.");
 		text(3, "Upload one from the");
 		text(4, "browser first.");
-		footer("<back");
+		if (ONE_BUTTON) {
+			s_sel = 0;   /* the Back row, the only one */
+			text(6, " < Back");
+			invert_row(6);
+			footer("hold: back");
+		} else {
+			footer("<back");
+		}
 		return;
 	}
-	list_clamp(s_nfiles);
-	for (int i = 0; i < LIST_ROWS && s_top + i < (int)s_nfiles; i++) {
-		const struct file_row *f = &s_files[s_top + i];
+	list_clamp(file_rows());
+	for (int i = 0; i < LIST_ROWS && s_top + i < (int)file_rows(); i++) {
+		int row = s_top + i;
 
-		textf(1 + i, "%c%s", f->match ? '*' : ' ', f->name);
-		if (s_top + i == s_sel) {
+		if (row == (int)s_nfiles) {
+			text(1 + i, " < Back");
+		} else {
+			const struct file_row *f = &s_files[row];
+
+			textf(1 + i, "%c%s", f->match ? '*' : ' ', f->name);
+		}
+		if (row == s_sel) {
 			invert_row(1 + i);
 		}
 	}
+	if (on_back_row()) {
+		footer("hold: back");
+		return;
+	}
 	char hint[32];   /* text() cuts it to the panel */
 
-	snprintf(hint, sizeof(hint), "%u KB  <back  >ok",
+	snprintf(hint, sizeof(hint), ONE_BUTTON ? "%u KB  hold: select" : "%u KB  <back  >ok",
 		 (unsigned)(s_files[s_sel].size / 1024u));
 	footer(hint);
 }
@@ -397,8 +476,16 @@ static void draw_confirm(void)
 		textf(1 + i, "%.*s", COLS, s_file.name + i * COLS);
 	}
 	textf(4, "to %s %s", board_short(&s_target), s_target.id + 5);
+#if ONE_BUTTON
+	s_sel = CLAMP(s_sel, 0, CONFIRM_ROWS - 1);
+	text(5, " Cancel");
+	text(6, " START");
+	invert_row(s_sel == CONFIRM_START ? 6 : 5);
+	footer("tap=next hold=select");
+#else
 	text(6, "Press: START");
 	footer("<cancel");
+#endif
 }
 
 static void draw_run(const struct dfu_status_view *v)
@@ -424,7 +511,7 @@ static void draw_run(const struct dfu_status_view *v)
 	}
 
 	/* The bar: an outline across the panel, filled to the percentage. */
-	const int x0 = 0, y0 = 4 * ROW_H, w = COLS * 6, h = ROW_H - 1;
+	const int x0 = s_x0, y0 = s_y0 + 4 * ROW_H, w = COLS * 6, h = ROW_H - 1;
 	struct cfb_position a = { x0, y0 }, b = { x0 + w - 1, y0 + h - 1 };
 
 	cfb_draw_rect(disp, &a, &b);
@@ -457,7 +544,13 @@ static void draw_run(const struct dfu_status_view *v)
 			      (unsigned)(v->elapsed_ms / 1000u % 60u));
 		}
 	}
-	footer(k_uptime_get() < s_stop_armed_until ? "<again: STOP" : "<<: stop");
+	bool armed = k_uptime_get() < s_stop_armed_until;
+
+	if (ONE_BUTTON) {
+		footer(armed ? "hold again: STOP" : "hold twice: stop");
+	} else {
+		footer(armed ? "<again: STOP" : "<<: stop");
+	}
 }
 
 /* ---- Keys -------------------------------------------------------------- */
@@ -485,8 +578,83 @@ static void start_run(void)
 	enter_screen(S_RUN);
 }
 
+/* Two presses within STOP_ARM_MS: the first arms, the second stops. */
+static void stop_press(void)
+{
+	if (k_uptime_get() < s_stop_armed_until) {
+		dfu_runner_stop();
+		s_stop_armed_until = 0;
+		note("Stopping...");
+	} else {
+		s_stop_armed_until = k_uptime_get() + STOP_ARM_MS;
+	}
+}
+
+#if ONE_BUTTON
+/* Short press: the next row, wrapping. Long press: select it. Every action
+ * the joystick has is a row here or a long press; see the file comment. */
+static void on_key_one(uint16_t code, const struct dfu_status_view *v)
+{
+	bool running = v->running || dfu_runner_busy();
+	int n = s_screen == S_TARGETS ? (int)s_ntargets
+	      : s_screen == S_FILES   ? (int)file_rows()
+	      : s_screen == S_CONFIRM ? CONFIRM_ROWS : 0;
+
+	if (code == KEY_NEXT) {
+		if (s_screen == S_RUN) {
+			if (!running) {   /* the result: any press leaves it */
+				s_survey_fresh = true;
+				enter_screen(S_TARGETS);
+			}
+		} else if (n > 0) {
+			s_sel = (s_sel + 1) % n;
+		}
+		return;
+	}
+	if (code != KEY_OK) {
+		return;
+	}
+	switch (s_screen) {
+	case S_TARGETS:
+		if (s_ntargets > 0) {
+			s_target = s_targets[CLAMP(s_sel, 0, (int)s_ntargets - 1)];
+			enter_screen(S_FILES);
+			load_files();
+		}
+		break;
+	case S_FILES:
+		if (on_back_row() || s_nfiles == 0) {
+			enter_screen(S_TARGETS);
+		} else {
+			s_file = s_files[s_sel];
+			enter_screen(S_CONFIRM);
+		}
+		break;
+	case S_CONFIRM:
+		if (s_sel == CONFIRM_START) {
+			start_run();
+		} else {
+			enter_screen(S_FILES);
+			load_files();
+		}
+		break;
+	case S_RUN:
+		if (running) {
+			stop_press();
+		} else {
+			s_survey_fresh = true;
+			enter_screen(S_TARGETS);
+		}
+		break;
+	}
+}
+#endif
+
 static void on_key(uint16_t code, const struct dfu_status_view *v)
 {
+#if ONE_BUTTON
+	on_key_one(code, v);
+#else
 	int n = s_screen == S_TARGETS ? (int)s_ntargets
 	      : s_screen == S_FILES   ? (int)s_nfiles : 0;
 
@@ -532,15 +700,8 @@ static void on_key(uint16_t code, const struct dfu_status_view *v)
 		break;
 	case S_RUN:
 		if (v->running || dfu_runner_busy()) {
-			if (!back) {
-				break;
-			}
-			if (k_uptime_get() < s_stop_armed_until) {
-				dfu_runner_stop();
-				s_stop_armed_until = 0;
-				note("Stopping...");
-			} else {
-				s_stop_armed_until = k_uptime_get() + STOP_ARM_MS;
+			if (back) {
+				stop_press();
 			}
 		} else if (fwd || back) {
 			s_survey_fresh = true;
@@ -548,6 +709,7 @@ static void on_key(uint16_t code, const struct dfu_status_view *v)
 		}
 		break;
 	}
+#endif
 }
 
 /* ---- The thread -------------------------------------------------------- */
@@ -580,10 +742,21 @@ static void ui_thread(void *a, void *b, void *c)
 		return;
 	}
 	cfb_framebuffer_set_font(disp, 0);   /* the only one: ui_font.c */
+	{
+		int w = cfb_get_display_parameter(disp, CFB_DISPLAY_WIDTH);
+		int h = cfb_get_display_parameter(disp, CFB_DISPLAY_HEIGHT);
+
+		s_x0 = w > 128 ? (uint16_t)((w - 128) / 2) : 0;
+		s_y0 = h > 64 ? (uint16_t)((h - 64) / 2) : 0;
+	}
 	cfb_framebuffer_clear(disp, true);
 	display_blanking_off(disp);
 	s_last_key = k_uptime_get();
-	LOG_INF("display UI up");
+#if ONE_BUTTON
+	LOG_INF("display UI up: one button (tap = next, hold %d ms = select)", HOLD_MS);
+#else
+	LOG_INF("display UI up: joystick");
+#endif
 
 	bool was_busy = false;
 

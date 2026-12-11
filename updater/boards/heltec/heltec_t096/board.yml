@@ -1,0 +1,14 @@
+# Heltec Mesh Node T096: nRF52840 + SX1262 behind a KCT8103L front end,
+# 0.96" ST7735S 160x80 TFT, one user button, UC6580 GNSS, no external flash.
+#
+# Not in the pinned Zephyr tree, so it is a custom board here, ported from
+# ZephCore's out-of-tree definition (MIT, built from Heltec's
+# Mesh_Node_T096_V0.2 schematic) and cross-checked against MeshCore's
+# variants/heltec_t096. Cut to what the updater drives; the GNSS is held off.
+# Why it has no MCUboot: notes/boards.md, "Heltec Mesh Node T096".
+board:
+  name: heltec_t096
+  full_name: Heltec Mesh Node T096
+  vendor: heltec
+  socs:
+    - name: nrf52840

@@ -1,0 +1,95 @@
+/*
+ * Heltec Mesh Node T096 (`heltec_t096/nrf52840`): application overlay.
+ *
+ * The board itself (radio, front end, TFT, button, LED, power rails) is this
+ * repo's custom board in boards/heltec/heltec_t096/. This file adds what is
+ * the application's choice:
+ *
+ *   - the partition table: no MCUboot, the application at 0x26000 and
+ *     LittleFS in the rest of internal flash (heltec_t096_partitions.dtsi
+ *     says why);
+ *   - the LED and battery aliases led.c and battery.c look for;
+ *   - the TFT as a 1-bit display for ui.c, with the backlight;
+ *   - the one-button input model: the board has one key.
+ */
+
+#include <zephyr/dt-bindings/input/input-event-codes.h>
+#include <zephyr/dt-bindings/adc/adc.h>
+#include <zephyr/dt-bindings/adc/nrf-saadc.h>
+
+#include "../common.dtsi"
+#include "../heltec_t096_partitions.dtsi"
+
+/ {
+	chosen {
+		zephyr,code-partition = &code_partition;
+		zephyr,display = &mono_tft;
+	};
+
+	/* One LED, so led.c's single-LED scheme. */
+	aliases {
+		status-led = &white_led;
+		battery-voltage = &vbatt;
+	};
+
+	/* The 160x80 ST7735S as MONO01 (src/display_mono_tft.c): ui.c's
+	 * character framebuffer then costs 1600 bytes, not 25.6 KB of RGB565.
+	 * LEDA, the backlight, is P1.12 active low (MeshCore
+	 * PIN_TFT_LEDA_CTL_ACTIVE=LOW; ZephCore's disp_pwr_enable) and follows
+	 * blanking: off until ui.c has drawn, off again when it blanks. */
+	mono_tft: mono-tft {
+		compatible = "gdfu,mono-tft";
+		tft-dev = <&tft>;
+		backlight-gpios = <&gpio1 12 GPIO_ACTIVE_LOW>;
+	};
+
+	/*
+	 * One key, two actions, as on the Heltec V4 (notes/boards.md):
+	 *
+	 *   short press (released before 600 ms)  -> next item, wrapping
+	 *   long press  (held 600 ms)             -> select
+	 */
+	ui_longpress: ui-longpress {
+		compatible = "zephyr,input-longpress";
+		input = <&buttons>;
+		input-codes = <INPUT_KEY_0>;
+		short-codes = <INPUT_KEY_DOWN>;
+		long-codes = <INPUT_KEY_ENTER>;
+		long-delay-ms = <600>;
+	};
+
+	/*
+	 * Battery: ADC_IN on P0.03 (AIN1) behind R22 = 390k over R23 = 100k
+	 * (ZephCore, from the schematic), 4.90:1 — MeshCore's ADC_MULTIPLIER
+	 * is the same 4.90. The divider is gated by ADC_Ctrl, P1.15, active
+	 * HIGH (MeshCore drives PIN_BAT_CTL high to read; ZephCore's
+	 * vbat-enable likewise). Without CONFIG_PM_DEVICE the driver leaves
+	 * the gate on (~8.6 uA). Not yet checked against a multimeter.
+	 */
+	vbatt: vbatt {
+		compatible = "voltage-divider";
+		io-channels = <&adc 1>;
+		output-ohms = <100000>;
+		full-ohms = <490000>;
+		power-gpios = <&gpio1 15 GPIO_ACTIVE_HIGH>;
+		power-on-sample-delay-us = <1000>;
+	};
+};
+
+&adc {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	channel@1 {
+		reg = <1>;
+		zephyr,gain = "ADC_GAIN_1_6";
+		zephyr,reference = "ADC_REF_INTERNAL";
+		/* 40 us: the 10 us default cannot charge the sample capacitor
+		 * through ~80k of source impedance and reads low
+		 * (notes/boards.md, Battery monitoring). */
+		zephyr,acquisition-time = <ADC_ACQ_TIME(ADC_ACQ_TIME_MICROSECONDS, 40)>;
+		zephyr,input-positive = <NRF_SAADC_AIN1>;
+		zephyr,resolution = <12>;
+	};
+};

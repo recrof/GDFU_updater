@@ -1,0 +1,3 @@
+# Vendor prefixes for bindings that are this application's own.
+# Read by Zephyr from every DTS_ROOT (dts.cmake, VENDOR_PREFIXES).
+gdfu	GDFU Updater (this application)

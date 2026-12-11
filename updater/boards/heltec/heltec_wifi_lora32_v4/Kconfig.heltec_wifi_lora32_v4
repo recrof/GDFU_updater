@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT
+#
+# ESP32-S3R2: 2 MB quad PSRAM in the package, the 16 MB flash outside it
+# (ZephCore's board.conf; the R8 variant is an S3R8 and a board of its own).
+
+config BOARD_HELTEC_WIFI_LORA32_V4
+	select SOC_ESP32S3_R2
+	select SOC_ESP32S3_PROCPU if BOARD_HELTEC_WIFI_LORA32_V4_ESP32S3_PROCPU

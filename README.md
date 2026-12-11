@@ -29,8 +29,14 @@ built for the same frequency profile as the updater's `gdfu_profile`.
 | board | storage for packages | status |
 |---|---|---|
 | Seeed Wio Tracker L1 / L1 Pro | 2 MB | GDFU proven to a RAK3401; on-device screen and joystick UI |
-| RAK4631 + RAK15001 flash module | 2 MB | verified on hardware |
+| RAK4631 (optional RAK15001 flash module) | 2 MB (external) or 544 KB (internal fallback) | verified on hardware (with and without RAK15001); updated over USB only |
 | Seeed XIAO nRF52840 + Wio-SX1262 | 2 MB | verified on hardware |
+| Seeed XIAO ESP32S3 + Wio-SX1262 | 4.3 MB (internal flash) | verified on hardware (GDFU works) |
+| Heltec Wireless Stick Lite V3 (WSL3) | 4.3 MB (internal flash) | verified on hardware (GDFU works) |
+| Heltec WiFi LoRa 32 V4 (R8 variant) | 12.3 MB (internal flash) | verified on hardware (GDFU works); on-device screen and one-button UI |
+| Heltec WiFi LoRa 32 V4 (V4.2 and V4.3) | 12.3 MB (internal flash) | builds; **not tested on hardware** |
+| Heltec Mesh Node T096 | 544 KB (internal flash): one package at a time | boots on hardware (radio, BLE, filesystem, battery); screen, button and GDFU not yet tried. Updated over USB only |
+| Heltec WiFi LoRa 32 V3 | 4.3 MB (internal flash) | not tried on a real V3; runs on a WSL3 with an SSD1306 module wired in (screen and one-button UI work) |
 
 - **Bluetooth is for management only:** uploading packages, editing config,
   reading logs and starting runs from the web client.
@@ -38,6 +44,9 @@ built for the same frequency profile as the updater's `gdfu_profile`.
   1. Pick a target with the joystick.
   2. Pick a file.
   3. Confirm, and watch the progress on the screen.
+- **So do the Heltec V4, V3 and T096 boards, with their one button:** a short press moves to
+  the next line, a press held for 0.6 s selects it. Lists end in a
+  "< Back" line; a running flash stops with two holds.
 
 ## Quick start
 
@@ -64,6 +73,16 @@ Everything happens in **[the web client](https://recrof.github.io/GDFU_updater/)
 
 A failed write cannot brick the board: the UF2 bootloader is never
 overwritten and always accepts a `.uf2`. Repeat the same steps.
+
+**The ESP32-S3 boards (XIAO ESP32S3, Heltec WSL3, Heltec V3, Heltec V4, Heltec V4 R8) have no UF2 drive.**
+Use the web client's **Flash updater**: it resets the board into the chip's
+ROM loader itself, writes the bootloader and application at their offsets,
+checks each with an MD5 read-back, and restarts the board. Nothing to press.
+If the reset does not reach the chip, hold BOOT (Heltec: PRG), tap RESET,
+release BOOT, and try again. Or, from a build tree, `./build.sh s3wio flash`,
+`./build.sh wsl3 flash`, `./build.sh v4r8 flash`, `./build.sh v4 flash` or `./build.sh v3 flash` (needs esptool 5.0.2 or newer). The ROM loader is
+in silicon, so a bad write is recoverable the same way. This route has not
+been exercised on hardware.
 
 ### 2. Load packages onto it
 
@@ -113,7 +132,9 @@ by hand from the file list, then the application.
   invalid values are blocked. The file is re-read before every attempt.
 - **Update over Bluetooth** updates the updater itself. It refuses an image
   built for a different board, and if the new image cannot bring Bluetooth
-  up, the previous one comes back at the next reset.
+  up, the previous one comes back at the next reset. Not on the RAK4631 or
+  Heltec T096: internal flash is reserved for LittleFS instead of a second
+  slot, so they are updated over USB, which keeps their packages.
 
 The updater speaks standard SMP, so Nordic's
 [nRF Connect Device Manager](https://play.google.com/store/apps/details?id=no.nordicsemi.android.mcumgr)
@@ -164,6 +185,11 @@ west init -l updater
 west update --narrow -o=--depth=1
 ```
 
+The ESP32-S3 boards also need Espressif's HAL and its radio blobs, which NCS
+leaves out of its manifest; `updater/west.yml` adds the HAL, and the blobs
+come with `west blobs fetch hal_espressif`. Their toolchain is in the Zephyr
+SDK (`xtensa-espressif_esp32s3_zephyr-elf`).
+
 Install the toolchain with Nordic's
 [installation guide](https://docs.nordicsemi.com/bundle/ncs-latest/page/nrf/installation/install_ncs.html)
 or the nRF Connect for VS Code extension.
@@ -173,7 +199,7 @@ or the nRF Connect for VS Code extension.
 ```bash
 ./build.sh boards            # list board short names
 ./build.sh                   # default board: Wio Tracker L1 (wiol1)
-./build.sh rak4631           # one board: wiol1 rak4631 nrf52wio
+./build.sh rak4631           # one board: wiol1 rak4631 nrf52wio t096 s3wio wsl3
 ./build.sh all               # every board, continuing past failures
 ./build.sh rak4631 -p        # pristine build
 ./build.sh bump              # raise the version, to test an OTA update
@@ -191,6 +217,7 @@ drive (`./build.sh flash` prints the path).
 |---|---|
 | `merged.hex` | Bootloader + application. |
 | `merged.uf2` | The same as UF2, for the board's USB drive. |
+| `mcuboot/zephyr/zephyr.bin`, `updater/zephyr/zephyr.signed.bin` | ESP32-S3 boards only, in place of `merged.hex`: the bootloader and the application, written at the offsets in `updater/esp32s3_partitions.dtsi`. |
 | `dfu_application.zip` | Updates the updater over Bluetooth. **Not** a package for targets. |
 
 ### Adding a radio board

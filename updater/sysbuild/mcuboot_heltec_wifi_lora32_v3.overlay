@@ -1,0 +1,74 @@
+/*
+ * Devicetree overlay for the MCUboot image on heltec_wifi_lora32_v3.
+ *
+ * Selected by updater/sysbuild/CMakeLists.txt — sysbuild only ever looks for
+ * one file name per image, which cannot serve three boards with different
+ * flash.
+ *
+ * Same two jobs as its nRF counterparts: give the bootloader the same
+ * partition table the application uses, and link it into boot_partition.
+ *
+ * The second one is easy to think unnecessary here, because MCUboot's own
+ * boot/zephyr/app.overlay already sets `zephyr,code-partition = &boot_partition`.
+ * It does not apply: setting mcuboot_DTC_OVERLAY_FILE *replaces* that file,
+ * exactly as a board overlay replaces the application's app.overlay. Omitting
+ * the chosen node here would leave MCUboot inheriting the board's
+ * `zephyr,code-partition = &slot0_partition` and linking on top of the
+ * application — which builds cleanly and is caught only by merge_hex.py's
+ * overlap check.
+ */
+#include "../esp32s3_partitions.dtsi"
+
+/ {
+	chosen {
+		zephyr,code-partition = &boot_partition;
+	};
+};
+
+/*
+ * The bootloader does not drive the radio. Upstream's board devicetree has
+ * an enabled `semtech,sx1262` node under spi2, and Kconfig turns on the LoRa
+ * driver and SPI for it; MCUboot builds without threads, so the SPI driver
+ * fails to compile (`struct spi_context` has no member `lock`). The XIAO's
+ * radio node is added by the application overlay, so MCUboot never sees it.
+ */
+/* 8 MB. Upstream's V3 dts already says so (esp32s3_fn8.dtsi), unlike the
+ * WSL3's 4 MB; restated so the flash size in the image header — taken from
+ * this node, and the bootloader's is the one the flash driver believes —
+ * cannot drift from the application's (WSL3: every LittleFS erase failed
+ * with 258 when only the app overlay said 8 MB). */
+&flash0 {
+	reg = <0x0 DT_SIZE_M(8)>;
+};
+
+&lora0 {
+	status = "disabled";
+};
+
+&spi2 {
+	status = "disabled";
+};
+
+/* Same reason: the board's PWM LED needs the LEDC driver, which uses
+ * semaphores MCUboot's threadless kernel does not have (link error on
+ * `z_impl_k_sem_give`). The bootloader drives no LED. */
+&ledc0 {
+	status = "disabled";
+};
+
+/* The OLED's I2C bus and SSD1306: MCUboot draws nothing, and keeping the
+ * display driver out of the threadless bootloader keeps it building. */
+&i2c0 {
+	status = "disabled";
+};
+
+/* Upstream's Vext and ADC gates are `power-domain-gpio` nodes, whose driver
+ * yields (`k_can_yield`) and does not link without threads. Nothing in the
+ * bootloader is powered through them. */
+&vext_ctrl {
+	status = "disabled";
+};
+
+&adc_ctrl {
+	status = "disabled";
+};

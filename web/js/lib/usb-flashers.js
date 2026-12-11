@@ -7,14 +7,24 @@
  * first, and which artifact it writes. stage-firmware.test.mjs holds this
  * table and `USB_METHODS` in the stager to the same set of names.
  *
- * Every board here is an nRF52840 with an Adafruit/OTAFIX bootloader, so
- * there is one method. The application and the bootloader are different USB
- * devices, so the port does not survive the reset into the bootloader and a
- * fresh one has to be chosen.
+ * Two methods, for two kinds of board:
+ *
+ *  - **nRF52840 (`nordic-serial-dfu`)**: an Adafruit/OTAFIX bootloader. The
+ *    application and the bootloader are different USB devices, so the port
+ *    does not survive the reset into the bootloader and a fresh one has to
+ *    be chosen.
+ *  - **ESP32-S3 (`esptool`)**: the ROM loader burned into the chip. The XIAO
+ *    ESP32S3's USB is the USB-Serial-JTAG peripheral, which stays enumerated
+ *    across a CPU reset, so flashing resets the board itself and the user
+ *    presses nothing. The Heltec Wireless Stick Lite V3 reaches the chip
+ *    through a CP2102 UART bridge, which also survives (the bridge is not
+ *    the chip) and is reset through DTR/RTS the classic way; if the board
+ *    has no working auto-reset, PRG + RST by hand is the fallback.
  */
 
-/** Artifact kinds an entry can offer. */
-export const ARTIFACT = { HEX: "file" };
+/** Artifact kinds an entry can offer. `parts` is a list of image+offset
+ *  pairs, which is what a board with no single-file image needs. */
+export const ARTIFACT = { HEX: "file", PARTS: "parts" };
 
 export const FLASHERS = {
   "nordic-serial-dfu": {
@@ -44,6 +54,23 @@ export const FLASHERS = {
               "RESET again and either retry, or drop the .uf2 onto the drive.",
   },
 
+  esptool: {
+    label: "ESP32 ROM loader",
+    api: "webserial",
+    artifact: ARTIFACT.PARTS,
+    prepare: [
+      "Pick the board's serial port when the browser asks. That is the whole " +
+      "of it: the board is put into download mode over the same port.",
+    ],
+    /* No button: flashing resets the board itself, and the port survives it. */
+    reboot: null,
+    summary: "Talks to the ROM loader burned into the chip, which is the same " +
+             "thing esptool.py talks to. It is the only way in on these boards.",
+    recovery: "The ROM loader is in silicon and cannot be erased, so it is always " +
+              "there. If the reset does not reach it, put the board in download " +
+              "mode by hand and try again: hold BOOT (Heltec: PRG), tap RESET, " +
+              "release BOOT.",
+  },
 };
 
 /** Every method string this client can actually speak. */
@@ -67,5 +94,5 @@ export function apiAvailable(api) {
 export function entryIsFlashable(entry) {
   const f = flasherFor(entry?.usb);
   if (!f) return false;
-  return !!entry.file;
+  return f.artifact === ARTIFACT.PARTS ? !!entry.parts?.length : !!entry.file;
 }

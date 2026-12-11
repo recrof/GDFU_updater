@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: MIT
+#
+# Ported from ZephCore's zephcore,mono-tft (MIT, Copyright (c) 2026 ZephCore),
+# with the size taken from the panel instead of restated, and the backlight
+# added.
+
+description: |
+  A colour TFT shown as a 1-bit display.
+
+  Reports PIXEL_FORMAT_MONO01 (row-major, LSB first), so the character
+  framebuffer ui.c draws with costs width*height/8 bytes (1600 for 160x80)
+  instead of an RGB565 buffer, and ui.c stays the code the OLED boards run.
+  Each write is expanded to RGB565 one row at a time and passed to the panel.
+
+  Blanking also switches the backlight, when one is given: a TFT that is
+  told DISPOFF with its backlight lit shows a lit, empty panel rather than
+  going dark.
+
+compatible: "gdfu,mono-tft"
+
+properties:
+  tft-dev:
+    type: phandle
+    required: true
+    description: |
+      The RGB565 panel underneath (e.g. sitronix,st7735r). Its `width` and
+      `height` are this display's size.
+
+  backlight-gpios:
+    type: phandle-array
+    description: |
+      Backlight enable, with its polarity in the flags. Driven active when
+      the display is unblanked and inactive when it is blanked. Absent: the
+      backlight is not the application's to switch.

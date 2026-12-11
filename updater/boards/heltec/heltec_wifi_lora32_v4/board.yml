@@ -1,0 +1,13 @@
+# Heltec WiFi LoRa 32 V4 (V4.2 and V4.3; not the R8 variant, which is
+# heltec_wifi_lora32_v4_r8). ESP32-S3R2, 16 MB flash, 2 MB quad PSRAM,
+# SX1262 behind a GC1109 (V4.2) or KCT8103L (V4.3) front end, SSD1306 OLED.
+#
+# Custom board, ported from ZephCore's heltec_wifi_lora32_v4 and _v43 (MIT)
+# and MeshCore's variants/heltec_v4. One target for both revisions: see the
+# radio node in the dts and notes/boards.md. NOT RUN ON HARDWARE.
+board:
+  name: heltec_wifi_lora32_v4
+  full_name: Heltec WiFi LoRa 32 V4
+  vendor: heltec
+  socs:
+    - name: esp32s3

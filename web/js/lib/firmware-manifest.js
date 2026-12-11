@@ -67,7 +67,7 @@ export function entryForBoard(index, board) {
 /** Every entry a given USB flashing method can write, newest staged first. */
 export function entriesForUsb(index, method) {
   return index.boards
-    .filter(b => b.usb === method && b.file)
+    .filter(b => b.usb === method && (b.file || b.parts?.length))
     .sort((a, b) => String(b.published ?? "").localeCompare(String(a.published ?? "")));
 }
 
@@ -96,7 +96,13 @@ export const BOARD_LABELS = {
    * GDFU transport. Keyed `name/variant`, which boardLabel() asks first. */
   "xiao_ble/wio": "XIAO nRF52840 + Wio-SX1262",
   wio_tracker_l1: "Wio Tracker L1",
+  xiao_esp32s3: "XIAO ESP32S3 + Wio-SX1262",
+  heltec_wireless_stick_lite_v3: "Heltec Wireless Stick Lite V3",
+  heltec_wifi_lora32_v4_r8: "Heltec WiFi LoRa 32 V4 (R8)",
+  heltec_wifi_lora32_v4: "Heltec WiFi LoRa 32 V4",
+  heltec_wifi_lora32_v3: "Heltec WiFi LoRa 32 V3",
   rak4631: "RAK4631",
+  heltec_t096: "Heltec T096",
 };
 
 export const boardName = (target) => String(target ?? "").split("/")[0];
@@ -112,6 +118,6 @@ export const boardLabel = (target) => {
 /** Every entry a USB flasher could write, given a set of method names. */
 export function usbEntries(index, methods) {
   return index.boards
-    .filter(b => methods.includes(b.usb) && b.file)
+    .filter(b => methods.includes(b.usb) && (b.file || b.parts?.length))
     .sort((a, b) => boardLabel(a.board).localeCompare(boardLabel(b.board)));
 }

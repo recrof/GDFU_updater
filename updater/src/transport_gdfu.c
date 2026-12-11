@@ -210,6 +210,7 @@ struct session {
 	struct gdfu_frame f;
 	struct gdfu_frame reply;
 	uint32_t seq;
+	int64_t answered_at;   /* uptime of the last answer; 0 = none yet */
 };
 
 /* How long a DATA frame waits for its ACK before it is sent again — and why
@@ -234,6 +235,17 @@ struct session {
 #define DATA_RESEND_MS   450u
 #define DATA_TRIES       ((GDFU_DATA_ACK_TIMEOUT_MS * GDFU_MAX_RETRIES) / DATA_RESEND_MS + 1u)
 
+/* The least time between an answer and our next new frame. After ACKing a
+ * new DATA frame the target writes it to flash and only then re-arms its
+ * receiver (TCXO start included); a frame whose preamble arrives before that
+ * is lost. A duplicate is re-ACKed without a write, so it is ready sooner —
+ * which is why a sender with no gap loses exactly every second frame. The
+ * nRF52840 updaters never showed it: reading the next chunk from LittleFS on
+ * external flash took longer than the gap. An ESP32-S3 reads internal flash
+ * through the cache and was on air first (XIAO ESP32S3 -> RAK3401: every odd
+ * DATA frame needed one 450 ms resend). */
+#define TARGET_TURNAROUND_MS 10
+
 /* Send `s->f` until it is answered, `tries` transmissions of `timeout_ms`
  * each. The frame — sequence included — is identical every time, which is
  * what makes a retransmission a duplicate the target re-ACKs rather than a
@@ -245,9 +257,17 @@ static int exchange(struct session *s, uint32_t timeout_ms, unsigned tries)
 {
 	int rc = -ETIMEDOUT;
 
+	if (s->answered_at) {
+		int64_t wait = s->answered_at + TARGET_TURNAROUND_MS - k_uptime_get();
+
+		if (wait > 0) {
+			k_msleep((int32_t)wait);
+		}
+	}
 	for (unsigned i = 0; i < tries; i++) {
 		rc = gdfu_exchange(&s->f, timeout_ms, &s->reply);
 		if (rc == 0) {
+			s->answered_at = k_uptime_get();
 			if (i > 0) {
 				LOG_INF("frame type %u seq %u answered after %u "
 					"resend%s", s->f.type, s->f.sequence, i,

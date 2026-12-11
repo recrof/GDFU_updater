@@ -82,7 +82,18 @@ static const struct gpio_dt_spec s_reset = GPIO_DT_SPEC_GET(RADIO_NODE, reset_gp
 static const struct gpio_dt_spec s_busy  = GPIO_DT_SPEC_GET(RADIO_NODE, busy_gpios);
 static const struct gpio_dt_spec s_dio1  = GPIO_DT_SPEC_GET(RADIO_NODE, dio1_gpios);
 static const struct gpio_dt_spec s_rxen  = GPIO_DT_SPEC_GET_OR(RADIO_NODE, rx_enable_gpios, {0});
-static const struct gpio_dt_spec s_txen  = GPIO_DT_SPEC_GET_OR(RADIO_NODE, tx_enable_gpios, {0});
+/* tx-enable-gpios may list several pins, all driven together: a board sold
+ * in two front-end revisions under one name (the Heltec V4: GC1109's CPS on
+ * GPIO46, KCT8103L's CTX on GPIO5) lists both, and each revision ignores the
+ * pin it does not have. One entry behaves exactly as a single pin did. */
+#if DT_NODE_HAS_PROP(RADIO_NODE, tx_enable_gpios)
+#define TXEN_SPEC(node, prop, idx) GPIO_DT_SPEC_GET_BY_IDX(node, prop, idx)
+static const struct gpio_dt_spec s_txen[] = {
+	DT_FOREACH_PROP_ELEM_SEP(RADIO_NODE, tx_enable_gpios, TXEN_SPEC, (,))
+};
+#else
+static const struct gpio_dt_spec s_txen[] = { {0} };
+#endif
 static const struct gpio_dt_spec s_anten = GPIO_DT_SPEC_GET_OR(RADIO_NODE, antenna_enable_gpios, {0});
 
 #define HAS_DIO2_SWITCH DT_PROP(RADIO_NODE, dio2_tx_enable)
@@ -206,8 +217,10 @@ static void front_end(bool rx, bool tx)
 	if (s_rxen.port) {
 		gpio_pin_set_dt(&s_rxen, rx);
 	}
-	if (s_txen.port) {
-		gpio_pin_set_dt(&s_txen, tx);
+	for (size_t i = 0; i < ARRAY_SIZE(s_txen); i++) {
+		if (s_txen[i].port) {
+			gpio_pin_set_dt(&s_txen[i], tx);
+		}
 	}
 }
 
@@ -226,8 +239,10 @@ static int pins_init(void)
 	if (s_rxen.port) {
 		gpio_pin_configure_dt(&s_rxen, GPIO_OUTPUT_INACTIVE);
 	}
-	if (s_txen.port) {
-		gpio_pin_configure_dt(&s_txen, GPIO_OUTPUT_INACTIVE);
+	for (size_t i = 0; i < ARRAY_SIZE(s_txen); i++) {
+		if (s_txen[i].port) {
+			gpio_pin_configure_dt(&s_txen[i], GPIO_OUTPUT_INACTIVE);
+		}
 	}
 	if (s_anten.port) {
 		gpio_pin_configure_dt(&s_anten, GPIO_OUTPUT_ACTIVE);

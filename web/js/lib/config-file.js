@@ -199,8 +199,11 @@ export const CONFIG_SCHEMA = [
     def: 8,
     options: TX_POWER_LEVELS.map(v => ({ value: v, label: `${v > 0 ? "+" : ""}${v} dBm` })),
     desc: `Applied to the Bluetooth management link to this page: advertising and
-           the connection. The nRF52840 stops at +8. It has nothing to do with
-           the GDFU transfer, which uses gdfu_tx_power.`,
+           the connection. The nRF52840 stops at +8. The ESP32-S3 boards
+           (XIAO ESP32S3, Heltec WSL3) have no such command in Espressif's
+           controller: the setting is accepted, logged as unsupported, and the
+           radio runs at its built-in level. It has nothing to do with the
+           GDFU transfer, which uses gdfu_tx_power.`,
   },
 
   {
@@ -232,7 +235,9 @@ export const CONFIG_SCHEMA = [
     desc: `The SX1262's own output, before any external amplifier. Also sent to the
            target once it accepts the transfer, which is the only way to raise its
            side of the link. 10 is the protocol's default; going higher is a
-           regulatory decision for your band, not a speed setting.`,
+           regulatory decision for your band, not a speed setting. On the Heltec
+           V4 and T096 the front end adds about 10-13 dB: 10 here is roughly
+           20-23 dBm at the antenna.`,
   },
 
   {

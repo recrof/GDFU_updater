@@ -8,6 +8,8 @@ manifest:
   remotes:
     - name: ncs
       url-base: https://github.com/nrfconnect
+    - name: zephyrproject
+      url-base: https://github.com/zephyrproject-rtos
   projects:
     # Nordic Connect SDK. NCS's internal modules.cmake sets
     #   SYSBUILD_NRF_KCONFIG (short name), but Zephyr's zephyr_module.py
@@ -24,6 +26,23 @@ manifest:
       remote: ncs
       revision: v3.4.0
       import: true
+
+    # Espressif HAL, for the ESP32-S3 boards. NCS imports Zephyr through a
+    # `name-allowlist` that leaves it out, so without this the board files
+    # resolve, the devicetree preprocesses, and the failure lands at the SoC
+    # Kconfig, far from the cause. The revision MUST equal the one in
+    # zephyr/west.yml (check: grep -A2 'name: hal_espressif' zephyr/west.yml);
+    # the HAL and the Zephyr tree share headers. The BLE controller is a
+    # binary blob: after `west update hal_espressif`, run
+    # `west blobs fetch hal_espressif`.
+    - name: hal_espressif
+      repo-path: hal_espressif
+      path: modules/hal/espressif
+      remote: zephyrproject
+      revision: b7953b8019361d09e613f7011d2ccc41b984d087
+      west-commands: west/west-commands.yml
+      groups:
+        - hal
 
   self:
     # Application lives in the `updater/` subdirectory of the repo (which is

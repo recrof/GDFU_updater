@@ -34,7 +34,7 @@ config APP_GDFU
 DT_CHOSEN_APP_DISPLAY := zephyr,display
 
 config APP_UI
-	bool "On-device UI: a monochrome display and a joystick"
+	bool "On-device UI: a monochrome display and a joystick or one button"
 	default y if APP_GDFU && $(dt_chosen_enabled,$(DT_CHOSEN_APP_DISPLAY))
 	select DISPLAY
 	select CHARACTER_FRAMEBUFFER
@@ -45,7 +45,28 @@ config APP_UI
 	  CONFIG_APP_GDFU is keyed on its radio, and only offered with GDFU
 	  because that is the only target list it knows how to show.
 
-	  Text only, a 6x8 font: 21 columns by 8 rows on a 128x64 panel.
+	  Text only, a 6x8 font: 21 columns by 8 rows, a 126x64 block centred
+	  on a larger panel (the T096's 160x80 TFT, through
+	  APP_DISPLAY_MONO_TFT).
+
+config APP_DISPLAY_MONO_TFT
+	bool "A colour TFT shown as a 1-bit display"
+	default y
+	depends on DT_HAS_GDFU_MONO_TFT_ENABLED
+	select DISPLAY
+	select GPIO
+	help
+	  src/display_mono_tft.c, for a `gdfu,mono-tft` devicetree node
+	  (Heltec T096): reports MONO01 so the character framebuffer stays
+	  1 bit per pixel, expands each write to RGB565 for the panel, and
+	  switches the backlight with blanking.
+
+config APP_DISPLAY_MONO_TFT_INIT_PRIORITY
+	int "Init priority of the monochrome TFT wrapper"
+	default 86
+	depends on APP_DISPLAY_MONO_TFT
+	help
+	  After the panel's (DISPLAY_INIT_PRIORITY, 85), which it needs ready.
 
 if APP_UI
 

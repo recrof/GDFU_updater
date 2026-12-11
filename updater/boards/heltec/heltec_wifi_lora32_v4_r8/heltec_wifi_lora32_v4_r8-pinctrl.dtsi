@@ -1,0 +1,50 @@
+/*
+ * Heltec WiFi LoRa 32 V4 (R8) — pin control.
+ *
+ * Same peripheral pins as upstream's heltec_wifi_lora32_v3 (Apache-2.0) and
+ * ZephCore's heltec_wifi_lora32_v4_r8 (MIT): UART0 on the header, I2C0 to
+ * the OLED, SPI2 to the SX1262. No LEDC: the LED (GPIO46) is a plain GPIO
+ * here, because led.c drives GPIOs, not PWM.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include <zephyr/dt-bindings/pinctrl/esp-pinctrl-common.h>
+#include <zephyr/dt-bindings/pinctrl/esp32s3-pinctrl.h>
+#include <zephyr/dt-bindings/pinctrl/esp32s3-gpio-sigmap.h>
+
+&pinctrl {
+	uart0_default: uart0_default {
+		group1 {
+			pinmux = <UART0_TX_GPIO43>;
+			output-high;
+		};
+
+		group2 {
+			pinmux = <UART0_RX_GPIO44>;
+			bias-pull-up;
+		};
+	};
+
+	/* SSD1306 OLED. SDA 17, SCL 18 (MeshCore PIN_BOARD_SDA/SCL). */
+	i2c0_default: i2c0_default {
+		group1 {
+			pinmux = <I2C0_SDA_GPIO17>,
+				 <I2C0_SCL_GPIO18>;
+			drive-open-drain;
+		};
+	};
+
+	/* SX1262. SCK 9, MISO 11, MOSI 10 (MeshCore P_LORA_SCLK/MISO/MOSI). */
+	spim2_default: spim2_default {
+		group1 {
+			pinmux = <SPIM2_MISO_GPIO11>,
+				 <SPIM2_SCLK_GPIO9>;
+		};
+
+		group2 {
+			pinmux = <SPIM2_MOSI_GPIO10>;
+			output-low;
+		};
+	};
+};

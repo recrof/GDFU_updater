@@ -1,0 +1,46 @@
+/*
+ * Heltec Mesh Node T096 pin control. From ZephCore (MIT), radio and display
+ * only; the GNSS UART and the I2C header are not described.
+ *
+ * SPDX-License-Identifier: MIT
+ */
+
+&pinctrl {
+	/* SPIM2: the SX1262. SCK P1.08, MOSI P0.11, MISO P0.14 (schematic nets
+	 * LoRa_SCK/MOSI/MISO; MeshCore's P_LORA_SCLK=40 is P1.08). */
+	spi2_default: spi2_default {
+		group1 {
+			psels = <NRF_PSEL(SPIM_SCK, 1, 8)>,
+				<NRF_PSEL(SPIM_MOSI, 0, 11)>,
+				<NRF_PSEL(SPIM_MISO, 0, 14)>;
+		};
+	};
+
+	spi2_sleep: spi2_sleep {
+		group1 {
+			psels = <NRF_PSEL(SPIM_SCK, 1, 8)>,
+				<NRF_PSEL(SPIM_MOSI, 0, 11)>,
+				<NRF_PSEL(SPIM_MISO, 0, 14)>;
+			low-power-enable;
+		};
+	};
+
+	/* SPIM1: the ST7735S, write-only. SCLK P0.20, SDIN P0.17. ZephCore uses
+	 * SPIM3; SPIM1 avoids nRF52840 anomaly 198 (SPIM3 TX corruption when
+	 * the CPU touches the same RAM block) for the price of 8 MHz, which
+	 * still pushes a whole 160x80 frame in ~26 ms. */
+	spi1_default: spi1_default {
+		group1 {
+			psels = <NRF_PSEL(SPIM_SCK, 0, 20)>,
+				<NRF_PSEL(SPIM_MOSI, 0, 17)>;
+		};
+	};
+
+	spi1_sleep: spi1_sleep {
+		group1 {
+			psels = <NRF_PSEL(SPIM_SCK, 0, 20)>,
+				<NRF_PSEL(SPIM_MOSI, 0, 17)>;
+			low-power-enable;
+		};
+	};
+};

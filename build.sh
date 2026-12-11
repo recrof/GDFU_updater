@@ -12,6 +12,7 @@
 #   ./build.sh boards          list board names
 #   ./build.sh rak4631 -p      pristine rebuild
 #   ./build.sh wiol1 flash     how to flash it (UF2)
+#   ./build.sh s3wio flash     west flash over esptool (ESP32-S3 boards)
 #   ./build.sh merge           rebuild merged.hex/.uf2 (+ restage web/firmware/)
 #   ./build.sh bump            bump VERSION_TWEAK + rebuild (for OTA testing)
 #   ./build.sh menuconfig
@@ -32,6 +33,12 @@ BOARDS="
 wiol1:wio_tracker_l1/nrf52840
 rak4631:rak4631/nrf52840
 nrf52wio:xiao_ble/nrf52840/wio
+t096:heltec_t096/nrf52840
+s3wio:xiao_esp32s3/esp32s3/procpu
+wsl3:heltec_wireless_stick_lite_v3/esp32s3/procpu
+v4r8:heltec_wifi_lora32_v4_r8/esp32s3/procpu
+v4:heltec_wifi_lora32_v4/esp32s3/procpu
+v3:heltec_wifi_lora32_v3/esp32s3/procpu
 "
 
 DEFAULT_BOARD="wio_tracker_l1/nrf52840"
@@ -77,9 +84,81 @@ if [ ! -d ".west" ]; then
   exit 1
 fi
 
+# Espressif boards need esptool >= 5.0.2 on PATH, and will not say so clearly.
+#
+# zephyr/soc/espressif/common/CMakeLists.txt invokes the bare name `esptool`
+# in the post-build step, so a wrong version passes the configure check and
+# fails after both images have linked ("unrecognized arguments:
+# --flash-mode ..." is esptool 4.x handed 5.x's options; PlatformIO's pinned
+# 4.x is the usual cause). An esptool already on PATH that is new enough is
+# used as it is; otherwise one is installed into a venv at the repo root and
+# put first, never into whatever Python happens to be active.
+ESPTOOL_VENV=".venv-esptool"
+
+is_espressif() {
+  case "${BOARD}" in *esp32*|heltec_wireless_stick_lite_v3/*) return 0 ;; *) return 1 ;; esac
+}
+
+esptool_ok() {
+  local v
+  v=$("$1" version 2>/dev/null | sed -n 's/^esptool v\([0-9]*\)\.\([0-9]*\)\.\([0-9]*\).*/\1 \2 \3/p' | head -1)
+  [ -n "${v}" ] || return 1
+  set -- ${v}
+  [ "$1" -gt 5 ] || { [ "$1" -eq 5 ] && { [ "$2" -gt 0 ] || [ "$3" -ge 2 ]; }; }
+}
+
+ensure_esptool() {
+  is_espressif || return 0
+  if command -v esptool >/dev/null 2>&1 && esptool_ok "$(command -v esptool)"; then
+    return 0
+  fi
+  if [ ! -x "${ESPTOOL_VENV}/bin/esptool" ]; then
+    echo "note: creating ${ESPTOOL_VENV} (esptool >= 5.0.2, required by the Espressif build)"
+    python3 -m venv "${ESPTOOL_VENV}" \
+      && "${ESPTOOL_VENV}/bin/pip" install --quiet --upgrade "esptool>=5.0.2" || {
+      echo "error: could not install esptool>=5.0.2 into ${ESPTOOL_VENV}; install it yourself" >&2
+      exit 1
+    }
+  fi
+  PATH="$(cd "${ESPTOOL_VENV}/bin" && pwd):${PATH}"
+  export PATH
+}
+
 # MCUboot + the signed application in one file, with overlap detection, then
 # the same as UF2 for the board's bootloader, then restage web/firmware/.
 merge_hex() {
+  # Not on Espressif. An ESP32 ELF carries *virtual* addresses (IRAM/DRAM at
+  # 0x3fcb..., 0x403d...), so merging the two hex files gives a "merged.hex"
+  # spanning a gigabyte that no tool would ever load. The flashable artifacts
+  # are the two .bin files esptool's elf2image builds, written at the offsets
+  # the partition table gives (web/tools/stage-firmware.mjs PART_LAYOUT).
+  if is_espressif; then
+    esp_offset() {
+      local cfg="${BUILD_DIR}/$1/zephyr/.config"
+      [ -f "${cfg}" ] && sed -n 's/^CONFIG_FLASH_LOAD_OFFSET=\(.*\)/\1/p' "${cfg}"
+    }
+    echo "  ${BUILD_DIR}/mcuboot/zephyr/zephyr.bin        -> flash at $(esp_offset mcuboot)"
+    echo "  ${BUILD_DIR}/updater/zephyr/zephyr.signed.bin -> flash at $(esp_offset updater) (slot0)"
+    echo "  (no merged.hex on Espressif)"
+    restage
+    return 0
+  fi
+  # A board whose sysbuild turns MCUboot off (the Heltec T096: no room for a
+  # second slot) has one image, unsigned, linked where the UF2 bootloader
+  # starts it. merged.hex is then that image, so the UF2, the serial-DFU
+  # flasher and the stager see the same file name on every nRF52840 board.
+  # Asked of the build's own sysbuild .config, so a stale mcuboot/ directory
+  # from an earlier configuration cannot be merged in.
+  if ! grep -q '^SB_CONFIG_BOOTLOADER_MCUBOOT=y' "${BUILD_DIR}/zephyr/.config" 2>/dev/null; then
+    local only="${BUILD_DIR}/updater/zephyr/zephyr.hex"
+    [ -f "${only}" ] || return 0
+    rm -f "${BUILD_DIR}/dfu_application.zip"   # none from this build; never stage an old one
+    cp "${only}" "${BUILD_DIR}/merged.hex"
+    echo "  ${BUILD_DIR}/merged.hex: the application alone (no MCUboot on this board)"
+    merge_uf2
+    restage
+    return 0
+  fi
   local mcuboot="${BUILD_DIR}/mcuboot/zephyr/zephyr.hex"
   local app="${BUILD_DIR}/updater/zephyr/zephyr.signed.hex"
   [ -f "${mcuboot}" ] && [ -f "${app}" ] || return 0
@@ -122,6 +201,7 @@ run_one() {
   case "${1:-build}" in
     build)
       shift || true
+      ensure_esptool
       # `|| return 1`: under `if ! run_one`, set -e is suspended, and a failed
       # build that reached merge_hex would restage the previous artifacts.
       west build -b "${BOARD}" "${APP}" --build-dir "${BUILD_DIR}" "$@" || return 1
@@ -136,10 +216,21 @@ run_one() {
       new=$(( old + 1 ))
       sed -i.bak "s/^VERSION_TWEAK = ${old}/VERSION_TWEAK = ${new}/" "${V}" && rm -f "${V}.bak"
       echo "VERSION_TWEAK ${old} -> ${new}"
+      ensure_esptool
       west build -b "${BOARD}" "${APP}" --build-dir "${BUILD_DIR}" || return 1
       merge_hex
       ;;
     flash)
+      if is_espressif; then
+        ensure_esptool
+        echo "Put the board in download mode if it does not respond:"
+        echo "  XIAO ESP32S3: hold BOOT, tap RESET, release BOOT"
+        echo "  Heltec WSL3:  hold PRG, tap RST, release PRG"
+        echo "  Heltec V4:    hold PRG (BOOT), tap RST, release PRG"
+        shift || true
+        west flash --build-dir "${BUILD_DIR}" "$@"
+        exit 0
+      fi
       if [ ! -f "${BUILD_DIR}/merged.uf2" ]; then
         echo "error: ${BUILD_DIR}/merged.uf2 not found — build first" >&2
         exit 1

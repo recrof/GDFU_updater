@@ -1,19 +1,17 @@
 /*
- * Devicetree overlay for the RAKwireless RAK4631 (rak4631/nrf52840), with a
- * RAK15001 WisBlock Flash module in the IO slot.
+ * Devicetree overlay for the RAKwireless RAK4631 (rak4631/nrf52840), with an
+ * optional RAK15001 WisBlock Flash module in the IO slot.
  *
- * Sixth board. Same silicon as the XIAO nRF52840 and the same chainloaded
- * Adafruit bootloader, so nothing in the application changes; what is here is
- * hardware plumbing plus three things the upstream board file does not do.
+ * Sixth board. Same silicon as the XIAO nRF52840, booted directly by the stock
+ * Adafruit/RAK UF2 bootloader (no MCUboot, see rak4631_partitions.dtsi).
  *
- * ---- 1. The filesystem flash is not on the module ----------------------
+ * ---- 1. External flash with internal fallback --------------------------
  *
- * The RAK4631 core has no external flash at all. The 2 MB **GigaDevice
- * GD25Q16** lives on a RAK15001 in the WisBlock IO slot, and without one this
- * board is not an updater: firmware bundles are 300-500 KB each and flash0
- * has no room to spare once it holds two MCUboot slots. A board built without
- * the module fails at `LittleFS mounted` and says so at boot, which is the
- * right failure — it is a missing part, not a misconfiguration.
+ * The RAK4631 core has no onboard external flash. An optional 2 MB **GigaDevice
+ * GD25Q16** lives on a RAK15001 in the WisBlock IO slot. `lfs1` points at that
+ * external partition first; if no RAK15001 is installed (QSPI JEDEC probe
+ * fails with -ENODEV, so automount leaves /lfs1 unmounted), `storage.c` falls
+ * back to mounting the 544 KB internal `lfs_partition` at /lfs1.
  *
  * The pins are already correct upstream and were not chosen here: Zephyr's
  * `rak4631_nrf52840-pinctrl.dtsi` routes QSPI to SCK P0.03, CSN P0.26, IO0
@@ -89,11 +87,9 @@
 
 / {
 	chosen {
-		/* The application lives in slot0; MCUboot's own image overrides
-		 * this to boot_partition (sysbuild/mcuboot_rak4631.overlay).
-		 * The board's default points at slot0_partition of a table this
-		 * fragment deletes, so it has to be re-chosen either way. */
-		zephyr,code-partition = &slot0_partition;
+		/* No MCUboot on this board: the stock Adafruit/RAK UF2
+		 * bootloader starts the application directly at 0x26000. */
+		zephyr,code-partition = &code_partition;
 
 		zephyr,console = &board_cdc_acm_uart;
 		zephyr,shell-uart = &board_cdc_acm_uart;
@@ -156,12 +152,18 @@
 			#address-cells = <1>;
 			#size-cells = <1>;
 
-			lfs_partition: partition@0 {
-				label = "littlefs_storage";
+			ext_lfs_partition: partition@0 {
+				label = "ext_littlefs_storage";
 				reg = <0x00000000 DT_SIZE_M(2)>;
 			};
 		};
 	};
+};
+
+/* Try the 2 MB RAK15001 first via automount; if absent, storage.c falls back
+ * to the 544 KB internal `lfs_partition` from rak4631_partitions.dtsi. */
+&lfs1 {
+	partition = <&ext_lfs_partition>;
 };
 
 #include <zephyr/dt-bindings/adc/adc.h>

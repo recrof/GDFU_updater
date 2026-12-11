@@ -1,0 +1,234 @@
+/*
+ * Heltec Mesh Node T096: nRF52840 + SX1262 + KCT8103L FEM, ST7735S TFT.
+ *
+ * Ported from ZephCore's board (MIT), whose pins are taken from Heltec's
+ * Mesh_Node_T096_V0.2 schematic, and cut down to what the updater drives.
+ * Every pin was cross-checked against MeshCore's variants/heltec_t096; where
+ * the two disagree, ZephCore's schematic nets are followed and the
+ * disagreement is in notes/boards.md.
+ *
+ * The board describes the hardware. The application overlay
+ * (updater/boards/heltec_t096.overlay) adds its choices: the partition table
+ * (no MCUboot here, see heltec_t096_partitions.dtsi), the LED and battery
+ * aliases, the UI's input model and the monochrome view of the TFT.
+ *
+ * SPDX-License-Identifier: MIT
+ */
+
+/dts-v1/;
+#include <nordic/nrf52840_qiaa.dtsi>
+/* Heltec's Adafruit-family UF2 bootloader with S140 6.1.1: application at
+ * 0x26000, as the RAK4631. The overlay replaces this table. */
+#include <nordic/nrf52840_partition_uf2_sdv6.dtsi>
+#include <zephyr/dt-bindings/lora/sx126x.h>
+#include <zephyr/dt-bindings/input/input-event-codes.h>
+#include "heltec_t096_nrf52840-pinctrl.dtsi"
+
+/ {
+	model = "Heltec Mesh Node T096";
+	compatible = "heltec,t096";
+
+	chosen {
+		zephyr,code-partition = &code_partition;
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		/* Schematic net LED: P0.28 -> R25 -> LED -> GND, active high.
+		 * MeshCore's P_LORA_TX_LED is the same pin. */
+		white_led: led_0 {
+			gpios = <&gpio0 28 GPIO_ACTIVE_HIGH>;
+			label = "White LED";
+		};
+	};
+
+	buttons: buttons {
+		compatible = "gpio-keys";
+
+		/* Schematic net Button: P1.10, switch to GND. The only user key;
+		 * the other is RESET. */
+		user_button: button_0 {
+			gpios = <&gpio1 10 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
+			zephyr,code = <INPUT_KEY_0>;
+			label = "User Button";
+		};
+	};
+
+	/*
+	 * Vext_Ctrl, P0.26, active high: the switched rail that feeds the TFT
+	 * (and, per MeshCore, the GNSS module's VDD; its own VGNSS_CTRL below
+	 * keeps the module off). On at boot, at REGULATOR_FIXED_INIT_PRIORITY
+	 * (75), before the display at 85, and init waits startup-delay-us after
+	 * switching it on: a rail switched on just before a panel needs a real
+	 * delay (the V3's SSD1306 lesson, notes/boards.md). The ST7735 then gets
+	 * its own hardware reset and 120 ms sleep-out from the driver.
+	 */
+	vext: vext {
+		compatible = "regulator-fixed";
+		regulator-name = "vext";
+		enable-gpios = <&gpio0 26 GPIO_ACTIVE_HIGH>;
+		regulator-boot-on;
+		startup-delay-us = <50000>;
+	};
+
+	/* MIPI-DBI over SPIM1 for the ST7735S 0.96" 160x80 TFT. Schematic nets
+	 * RS (D/C) P0.15, RESET P0.13 active low, CS P0.22 (on the SPI node).
+	 * The backlight, LEDA on P1.12 (active low, MeshCore
+	 * PIN_TFT_LEDA_CTL_ACTIVE=LOW), is switched by the application overlay's
+	 * monochrome wrapper with the panel's blanking. */
+	mipi_dbi {
+		compatible = "zephyr,mipi-dbi-spi";
+		spi-dev = <&spi1>;
+		dc-gpios = <&gpio0 15 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&gpio0 13 GPIO_ACTIVE_LOW>;
+		write-only;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* Init values are ZephCore's (from Zephyr's Heltec Wireless
+		 * Tracker 160x80 node), madctl 0xa8 matching MeshCore's
+		 * DISPLAY_ROTATION=1 with BGR. 160x80 is a window in the
+		 * controller's 132x162 RAM: y-offset 24. */
+		tft: st7735s@0 {
+			compatible = "sitronix,st7735r";
+			reg = <0>;
+			mipi-max-frequency = <8000000>;
+			mipi-mode = "MIPI_DBI_MODE_SPI_4WIRE";
+			width = <160>;
+			height = <80>;
+			x-offset = <0>;
+			y-offset = <24>;
+			madctl = <0xa8>;
+			colmod = <0x05>;
+			invctr = <7>;
+			vmctr1 = <0x0e>;
+			pwctr1 = [a2 02 84];
+			pwctr2 = [c1];
+			pwctr3 = [0a 00];
+			pwctr4 = [8a 2a];
+			pwctr5 = [8a ee];
+			frmctr1 = [01 26 2e];
+			frmctr2 = [01 26 2e];
+			frmctr3 = [01 26 2e 01 26 2e];
+			gamctrp1 = [0f 1a 0f 18 2f 28 20 22 1f 1b 23 37 00 07 02 10];
+			gamctrn1 = [0f 1b 0f 17 33 2c 29 2e 30 2e 30 3b 00 07 03 10];
+			caset = [00 00 00 9f];
+			raset = [00 18 00 67];
+		};
+	};
+
+	aliases {
+		led0 = &white_led;
+		sw0 = &user_button;
+		lora0 = &lora;
+		watchdog0 = &wdt0;
+	};
+};
+
+&reg0 {
+	status = "okay";
+};
+
+&reg1 {
+	regulator-initial-mode = <NRF5X_REG_MODE_DCDC>;
+};
+
+&gpiote {
+	status = "okay";
+};
+
+&gpio0 {
+	status = "okay";
+
+	/* VFEM_Ctrl, P0.30: enables U5, the KCT8103L's supply (MeshCore
+	 * P_LORA_PA_POWER, driven HIGH in LoRaFEMControl::init()). Must be on
+	 * before the radio is used, and the updater never sleeps the front end,
+	 * so a hog, as on the Heltec V4 R8. */
+	vfem-hog {
+		gpio-hog;
+		gpios = <30 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "vfem-ctrl";
+	};
+
+	/* VGNSS_CTRL, P0.06, active low (MeshCore PIN_GPS_EN_ACTIVE=LOW, ZephCore
+	 * likewise). The updater has no use for the UC6580, so the rail is held
+	 * off rather than left to whatever the floating pin does. A hog's
+	 * output-low is the logical level: inactive, so the pin is driven
+	 * high. */
+	vgnss-hog {
+		gpio-hog;
+		gpios = <6 GPIO_ACTIVE_LOW>;
+		output-low;
+		line-name = "vgnss-ctrl";
+	};
+};
+
+&gpio1 {
+	status = "okay";
+};
+
+/* The display bus. Write-only, so no MISO. */
+&spi1 {
+	compatible = "nordic,nrf-spim";
+	status = "okay";
+	cs-gpios = <&gpio0 22 GPIO_ACTIVE_LOW>;
+	pinctrl-0 = <&spi1_default>;
+	pinctrl-1 = <&spi1_sleep>;
+	pinctrl-names = "default", "sleep";
+};
+
+&spi2 {
+	compatible = "nordic,nrf-spim";
+	status = "okay";
+	cs-gpios = <&gpio0 5 GPIO_ACTIVE_LOW>;          /* LoRa_NSS */
+	pinctrl-0 = <&spi2_default>;
+	pinctrl-1 = <&spi2_sleep>;
+	pinctrl-names = "default", "sleep";
+
+	lora: lora@0 {
+		compatible = "semtech,sx1262";
+		reg = <0>;
+		spi-max-frequency = <8000000>;
+		reset-gpios = <&gpio0 16 GPIO_ACTIVE_LOW>;  /* LoRa_RST */
+		busy-gpios = <&gpio0 19 GPIO_ACTIVE_HIGH>;  /* LoRa_BUSY */
+		dio1-gpios = <&gpio0 21 (GPIO_PULL_DOWN | GPIO_ACTIVE_HIGH)>;
+
+		/*
+		 * KCT8103L front end (notes/boards.md, the R8's table):
+		 *
+		 *   CSD  P0.12  enable; high in RX and TX, low only in sleep.
+		 *               antenna-enable-gpios: driven active at init and
+		 *               left there.
+		 *   CTX  P1.09  high in TX; in RX low = LNA, high = bypass.
+		 *               tx-enable-gpios, so RX runs with the LNA on
+		 *               (ZephCore's default; MeshCore's is the bypass).
+		 *   CPS  DIO2   the SX1262's own TX switch (dio2-tx-enable);
+		 *               not an MCU pin on this board.
+		 */
+		antenna-enable-gpios = <&gpio0 12 GPIO_ACTIVE_HIGH>;
+		tx-enable-gpios = <&gpio1 9 GPIO_ACTIVE_HIGH>;
+		dio2-tx-enable;
+		dio3-tcxo-voltage = <SX126X_DIO3_TCXO_1V8>;
+		/* 5 ms, not 10: paid on every TX->RX turn (notes/boards.md). */
+		tcxo-power-startup-delay-ms = <5>;
+		rx-boosted;
+	};
+};
+
+/*
+ * No external flash. The schematic has a footprint and F_SPI_* nets, but
+ * neither ZephCore nor MeshCore knows a part on it, and nothing here probes
+ * for one. The filesystem is in internal flash (heltec_t096_partitions.dtsi).
+ */
+&qspi {
+	status = "disabled";
+};
+
+zephyr_udc0: &usbd {
+	compatible = "nordic,nrf-usbd";
+	status = "okay";
+};
+
+#include <../boards/common/usb/cdc_acm_serial.dtsi>

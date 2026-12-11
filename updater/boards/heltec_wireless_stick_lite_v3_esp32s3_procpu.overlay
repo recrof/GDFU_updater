@@ -1,0 +1,126 @@
+/*
+ * Heltec Wireless Stick Lite V3 (`heltec_wireless_stick_lite_v3/esp32s3/procpu`).
+ *
+ * Not yet run on hardware. ESP32-S3FN8: 8 MB flash in the package, no PSRAM,
+ * no OLED (that is what "Lite" means), SX1262 on SPI2.
+ *
+ * Upstream's board devicetree already carries the SX1262 node (SPI2 SCK 9,
+ * MOSI 10, MISO 11, NSS 8; RESET 12, BUSY 13, DIO1 14; DIO2 as TX switch;
+ * TCXO 1.8 V), the console on UART0 (the CP2102 bridge, GPIO43/44) and the
+ * BLE controller, so the radio is described by the board and cross-checked
+ * against MeshCore's variants/heltec_v3 (same module wiring), not here.
+ *
+ * What this file does:
+ *   - replaces the partition table with esp32s3_partitions.dtsi, and says
+ *     the flash is 8 MB (upstream says 4);
+ *   - gives DIO1 its pull-down and turns on RX-boosted gain, both of which
+ *     upstream omits;
+ *   - turns the white LED into a plain GPIO `status-led`: upstream drives it
+ *     through LEDC PWM, which led.c does not use;
+ *   - fixes the vendor bugs in the battery path (Trap 1b: fix them here,
+ *     never in the vendored board files).
+ */
+
+#include <zephyr/dt-bindings/adc/adc.h>
+
+#include "../common.dtsi"
+#include "../esp32s3_partitions.dtsi"
+
+/* Upstream declares `vext` (GPIO36, enables the external 3.3 V rail) and `adc`
+ * (GPIO37, the battery divider gate) as gpio-leds, both written `&gpio0 3x`
+ * though gpio0 only has pins 0..31 (GPIO32..53 are gpio1). `vext` has to stay:
+ * the board's own board_init.c reads its pin by node label at boot. Nothing
+ * here needs the external rail, so that quirk is left alone. `adc` is deleted
+ * and rebuilt below on the right controller, and the PWM LED is dropped for a
+ * plain GPIO. Deleted at the top level, the only place the syntax is
+ * accepted. */
+/delete-node/ &adc;
+/delete-node/ &{/pwmleds};
+
+/ {
+	chosen {
+		/* The application lives in slot0; MCUboot's own image overrides
+		 * this to boot_partition. */
+		zephyr,code-partition = &slot0_partition;
+	};
+
+	aliases {
+		status-led = &status_led;
+		battery-voltage = "/vbatt";
+		/* The LED is a plain GPIO below, not an LEDC channel. */
+		/delete-property/ pwm-led0;
+	};
+
+	leds {
+		/* The board's white LED, GPIO35 (gpio1 pin 3), active high. */
+		status_led: led_status {
+			gpios = <&gpio1 3 GPIO_ACTIVE_HIGH>;
+			label = "Status LED";
+		};
+	};
+};
+
+/* GPIO35 was claimed by LEDC for the PWM LED. */
+&ledc0 {
+	status = "disabled";
+};
+
+&flash0 {
+	reg = <0x0 DT_SIZE_M(8)>;
+};
+
+/* DIO1 pull-down and RX-boosted gain, which upstream's node omits. The RX
+ * path is the one that matters to a GDFU updater: a GDFU target answers at a
+ * few dBm. */
+&lora0 {
+	dio1-gpios = <&gpio0 14 (GPIO_PULL_DOWN | GPIO_ACTIVE_HIGH)>;
+	rx-boosted;
+};
+
+/*
+ * ---- Battery ------------------------------------------------------------
+ *
+ * 100k / 390k divider from VBAT to GPIO1, which is ADC unit 1 channel 0.
+ * The ADC controller nodes are labelled from 0 and the units from 1, so
+ * GPIO1 is `&adc0`. **Upstream's `vbatt` points at `&adc1` (unit 2) channel
+ * 0, which is GPIO11 — the SX1262's MISO.** It would read the radio's bus,
+ * and enabling that unit claims the pad.
+ *
+ * GPIO37 gates the divider and is active low on the Heltec V3 family
+ * (MeshCore: PIN_ADC_CTRL_ACTIVE=LOW). **Unverified on this board**; a V3.2
+ * revision is reported to invert it. A wrong polarity reads as ~0 mV or as a
+ * reading while the divider is meant to be open, never as damage, and
+ * battery readings never block a flash. Upstream declares the same
+ * pin as a gpio-leds `adc` node, deleted above so the divider owns it.
+ *
+ * The divider stays enabled (the driver only releases it with
+ * CONFIG_PM_DEVICE): ~8.6 uA through 490k.
+ */
+&adc1 {
+	status = "disabled";
+};
+
+&adc0 {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	channel@0 {
+		reg = <0>;
+		zephyr,gain = "ADC_GAIN_1";
+		zephyr,reference = "ADC_REF_INTERNAL";
+		zephyr,acquisition-time = <ADC_ACQ_TIME_DEFAULT>;
+		zephyr,resolution = <12>;
+	};
+};
+
+&{/vbatt} {
+	io-channels = <&adc0 0>;
+	output-ohms = <100000>;
+	full-ohms = <(100000 + 390000)>;
+	power-gpios = <&gpio1 5 GPIO_ACTIVE_LOW>;	/* GPIO37 */
+	power-on-sample-delay-us = <1000>;
+	/* adc_esp32 refuses a sequence with `calibrate` set (-ENOTSUP, "calibration
+	 * is not supported"); it applies the eFuse calibration itself. */
+	skip-calibration;
+};

@@ -1,6 +1,7 @@
 import { ref, computed, watch } from "../vue.js";
 import Icon from "./Icon.js";
 import { SerialLink } from "../lib/serial.js";
+import { EspRomLoader, enterDownloadMode, USB_JTAG_SERIAL, chipForBoard } from "../lib/esptool.js";
 import { NordicSerialDfu, touchReset, bootloaderFor, DFU_BAUD }
   from "../lib/nordic-dfu-serial.js";
 import { parseIntelHex, flatten, lowAddress, highAddress } from "../lib/intel-hex.js";
@@ -10,8 +11,10 @@ import { flasherFor } from "../lib/usb-flashers.js";
 import { useFlashRun, fetchChecked, consoleTracer } from "../flash-run.js";
 
 /*
- * The Web Serial flasher for the nRF52840 boards (`nordic-serial-dfu`): Nordic
- * Legacy DFU through the Adafruit/OTAFIX bootloader.
+ * The two Web Serial flashers: `nordic-serial-dfu` (the nRF52840 boards, Nordic
+ * Legacy DFU through the Adafruit/OTAFIX bootloader) and `esptool` (the two
+ * ESP32-S3 boards, through the chip's ROM loader). One component for both
+ * because the shape is identical and only the protocol differs.
  *
  * The user puts the board into its bootloader (double-tap RESET, or the
  * 1200-baud touch), picks a port, and one button does fetch, check, write,
@@ -64,7 +67,10 @@ export default {
      */
     const uf2Url = computed(() => (props.entry.uf2 ? assetUrl(props.entry, props.entry.uf2) : ""));
 
-    const payloadBytes = computed(() => props.entry.bytes ?? 0);
+    /** Total bytes across every image this board needs written. */
+    const payloadBytes = computed(() => props.entry.parts
+      ? props.entry.parts.reduce((n, p) => n + (p.bytes ?? 0), 0)
+      : props.entry.bytes ?? 0);
 
     async function openPort() {
       const link = await SerialLink.request();
@@ -73,6 +79,11 @@ export default {
       const info = link.getInfo();
       if (info.usbVendorId != null) {
         log(`port ${hex4(info.usbVendorId)}:${hex4(info.usbProductId ?? 0)}`);
+        /* Reported, not enforced: the Heltec's CP2102 is a different vendor
+         * from the XIAO's USB-Serial-JTAG, and both are right. */
+        if (props.entry.usb === "esptool" && info.usbVendorId !== USB_JTAG_SERIAL.vendorId) {
+          log("a USB-to-UART bridge — resetting the chip through DTR/RTS the classic way");
+        }
       }
       /*
        * Off by default; `?trace` in the URL turns it on.
@@ -141,6 +152,47 @@ export default {
 
     /* --- getting there without touching the board ----------------------- */
 
+    /* --- ESP32-S3: the ROM loader --------------------------------------- */
+
+    async function flashEsp(link) {
+      const loader = new EspRomLoader(link, log);
+      log("resetting into download mode…");
+      /* The board target says which chip this must turn out to be; the loader
+       * refuses a mismatch before anything is written. */
+      const chip = await loader.connect({ expect: chipForBoard(props.entry.board) });
+      log(`${chip} in download mode`, "ok");
+      await loader.spiAttach();
+
+      /* Offsets ascending, so the log reads like a memory map and an overlap
+       * is visible in it rather than only in the check below. */
+      const parts = [...props.entry.parts].sort((a, b) => a.offset - b.offset);
+      for (let i = 1; i < parts.length; i++) {
+        const prev = parts[i - 1];
+        if (prev.offset + (prev.bytes ?? 0) > parts[i].offset) {
+          throw new Error(
+            `staged images overlap: ${prev.file} runs past 0x${parts[i].offset.toString(16)} ` +
+            `where ${parts[i].file} starts. This is a staging fault.`);
+        }
+      }
+
+      let written = 0;
+      const total = payloadBytes.value || 1;
+      const onProgress = track("Writing");
+      for (const part of parts) {
+        const buf = await fetchChecked(assetUrl(props.entry, part.file), part.sha256, log);
+        const bytes = new Uint8Array(buf);
+        const base = written;
+        await loader.writeImage(part.offset, bytes,
+                                (dn) => onProgress(base + dn, total));
+        written += bytes.length;
+      }
+
+      log("leaving the loader…");
+      await loader.runUserCode();
+      return "The board is restarting into the new firmware. If it does not come " +
+             "back, tap RESET.";
+    }
+
     /*
      * The touch resets the device, which re-enumerates USB and kills the
      * port, so it cannot report success: say what was sent and what to look
@@ -172,7 +224,9 @@ export default {
       try {
         await guard("flashing", async () => {
           link = await openPort();
-          outcome.value = await flashNordic(link);
+          outcome.value = props.entry.usb === "esptool"
+            ? await flashEsp(link)
+            : await flashNordic(link);
         });
       } catch { /* reported */ } finally {
         /* Always let the port go. The device is about to re-enumerate anyway,

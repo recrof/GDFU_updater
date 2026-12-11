@@ -452,6 +452,16 @@ for (const [name, bl] of Object.entries(BOOTLOADERS)) {
     rak4631: "updater/rak4631_partitions.dtsi",
     /* Seeed's build of the same bootloader, S140 7.3.0, so the XIAO's table. */
     wio_tracker_l1: "updater/nrf52840_partitions.dtsi",
+    /* Heltec's build, S140 6.1.1, and no MCUboot: the image the bootloader
+     * starts is the application itself, at code_partition. */
+    heltec_t096: "updater/heltec_t096_partitions.dtsi",
+  };
+  /* What the UF2 bootloader jumps to: MCUboot where there is one, the
+   * application where there is not. Named per fragment, not guessed: a
+   * fragment with both would otherwise be read for whichever came first. */
+  const STARTS = {
+    "updater/heltec_t096_partitions.dtsi": "code_partition",
+    "updater/rak4631_partitions.dtsi": "code_partition",
   };
 
   /* The table above is only true if each board actually uses that fragment:
@@ -472,11 +482,19 @@ for (const [name, bl] of Object.entries(BOOTLOADERS)) {
 
   for (const [name, rel] of Object.entries(FRAGMENTS)) {
     const dtsi = readFileSync(join(ROOT, rel), "utf8");
-    const boot = /boot_partition:\s*partition@([0-9a-f]+)/.exec(dtsi);
+    const label = STARTS[rel] ?? "boot_partition";
+    /* `(?<!\\w)`: uf2_boot_partition is not boot_partition. */
+    const boot = new RegExp(`(?<!\\w)${label}:\\s*partition@([0-9a-f]+)`).exec(dtsi);
     const want = parseInt(boot?.[1] ?? "0", 16);
-    t(`${name}: appStart matches where ${rel.split("/").pop()} starts MCUboot`,
+    t(`${name}: appStart matches where ${rel.split("/").pop()} puts ${label}`,
       want === BOOTLOADERS[name].appStart,
       `dtsi 0x${boot?.[1]} vs profile 0x${BOOTLOADERS[name].appStart.toString(16)}`);
+  }
+  /* A no-MCUboot fragment must not also carry an MCUboot partition, or the
+   * label above would be the wrong question. */
+  for (const rel of Object.keys(STARTS)) {
+    t(`${rel.split("/").pop()} has no boot_partition`,
+      !/(?<!\w)boot_partition:\s*partition@/.test(readFileSync(join(ROOT, rel), "utf8")));
   }
 
   /* The two must not be the same number: if a refactor ever collapses them,

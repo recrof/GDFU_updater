@@ -55,6 +55,15 @@ export default {
     /* Every board the release published, so the UI can say "this board is not
      * among them" rather than the older, wronger "no build available". */
     const publishedBoards = ref([]);
+    /* The device has no img_mgmt at all: it answered the image group with
+     * MGMT_ERR_ENOTSUP. That is a board with no second slot to write (the
+     * Heltec T096: no external flash, so internal flash holds the updater
+     * once and the packages), not a fault, and it gets its own sentence. */
+    const noImageGroup = ref(false);
+    const NO_OTA_REASON =
+      "This board cannot update over Bluetooth: it has no external flash, so " +
+      "there is no second slot to receive an update beside the packages. " +
+      "Update it over USB below.";
 
     /* The running image, once it is testing but not yet permanent. This is
      * what survives a reboot and is why the UI is state-driven rather than a
@@ -108,7 +117,8 @@ export default {
      * only null when the release genuinely published nothing for this part —
      * which is a different sentence, and it gets one. */
     const noBuildForBoard = computed(() =>
-      !newest.value && !!deviceBoard.value && publishedBoards.value.length > 0);
+      !newest.value && !!deviceBoard.value && publishedBoards.value.length > 0 &&
+      !noImageGroup.value);
 
     /*
      * One line saying where the device stands.
@@ -138,18 +148,22 @@ export default {
     const outcome = ref("");
 
     async function refreshState() {
-      if (!connected.value) { slots.value = []; return; }
+      if (!connected.value) { slots.value = []; noImageGroup.value = false; return; }
       try {
         const r = await smp.imgState();
+        noImageGroup.value = false;
         slots.value = (r.images || []).map(i => ({
           slot: i.slot, version: i.version, hash: i.hash,
           active: !!i.active, confirmed: !!i.confirmed,
           pending: !!i.pending, bootable: !!i.bootable,
         }));
       } catch (e) {
-        /* Firmware without img_mgmt, or an older build. Not fatal — the USB
-         * route below still works. */
         slots.value = [];
+        /* rc 8, "not supported": the group is not in this firmware. Checked
+         * by code, not by message text. */
+        if (e.rc === 8) { noImageGroup.value = true; return; }
+        /* Anything else: an older build, or a transient failure. Not fatal —
+         * the USB route below still works. */
         error.value = `image state unavailable: ${e.message}`;
       }
     }
@@ -280,6 +294,7 @@ export default {
        * template renders any more. */
       connected, busy, error, progress, newest,
       boardMismatch, boardUnknown, deviceBoard, publishedBoards, noBuildForBoard,
+      noImageGroup, NO_OTA_REASON,
       needsConfirm, statusLine, outcome, fmtSize,
       availableVersion, runningVersion, alreadyOnLatest,
       updateNewest, confirm, refreshState,
@@ -317,7 +332,9 @@ export default {
         </div>
 
         <div class="flash-step">
-          <button class="primary" :disabled="!!busy || !newest || alreadyOnLatest || !!boardMismatch"
+          <button class="primary"
+                  :disabled="!!busy || !newest || alreadyOnLatest || !!boardMismatch || noImageGroup"
+                  :title="noImageGroup ? NO_OTA_REASON : ''"
                   @click="updateNewest">
             {{ busy === "uploading" ? "Uploading…" : "Update over Bluetooth" }}
           </button>
@@ -325,7 +342,8 @@ export default {
                the running version is in the status line below, and the board
                is only worth saying when it is *wrong* — which has its own
                banner. -->
-          <span class="flash-note" v-if="newest">
+          <span class="flash-note warn" v-if="noImageGroup">not on this board</span>
+          <span class="flash-note" v-else-if="newest">
             <strong v-if="availableVersion">v{{ availableVersion }}</strong><template
               v-if="newest.dfuBytes"> · {{ fmtSize(newest.dfuBytes) }}</template>
           </span>
@@ -334,6 +352,9 @@ export default {
             nothing published for <strong>{{ deviceBoard }}</strong>
           </span>
         </div>
+
+        <!-- A disabled control says why (notes/web-client.md, UI rules). -->
+        <div class="flash-note warn" v-if="noImageGroup">{{ NO_OTA_REASON }}</div>
 
         <!-- The index carries an entry per board, so "no build" now has two
              distinct causes and they read very differently to someone holding

@@ -35,7 +35,7 @@ const t = (name, cond, extra = "") => {
 
 const {
   buildEntry, mergeIndex, readIndex, usbMethod, boardDir, boardName,
-  USB_METHODS, ENTRY_KEYS, INDEX_KEYS, FORMAT, versionOfHex,
+  USB_METHODS, PART_LAYOUT, STAGED_PART_NAME, ENTRY_KEYS, INDEX_KEYS, FORMAT, versionOfHex,
 } = await import("../tools/stage-firmware.mjs");
 const fm = await import("../js/lib/firmware-manifest.js");
 const uf = await import("../js/lib/usb-flashers.js");
@@ -45,12 +45,29 @@ const buf = (s) => Buffer.from(s);
 /* --- the board table vs the boards this repo can actually build --------- */
 
 /* Sysbuild's CMakeLists.txt hard-errors without an MCUboot overlay per board,
- * so `updater/sysbuild/mcuboot_<board>.overlay` IS the list of supported
- * boards — there is no way to build one that is not there. */
-const boards = readdirSync(join(ROOT, "updater", "sysbuild"))
-  .map(f => f.match(/^mcuboot_(.+)\.overlay$/)?.[1])
-  .filter(Boolean)
+ * unless the board's own sysbuild fragment turns MCUboot off with
+ * `SB_CONFIG_BOOTLOADER_NONE=y` (the Heltec T096). So those two kinds of file
+ * in `updater/sysbuild/` ARE the list of supported boards — there is no way
+ * to build one that is not there. */
+const sysbuildFiles = readdirSync(join(ROOT, "updater", "sysbuild"));
+const noMcuboot = sysbuildFiles
+  .map(f => f.match(/^sysbuild_(.+)\.conf$/)?.[1])
+  .filter(b => b && /^SB_CONFIG_BOOTLOADER_NONE=y\s*$/m.test(
+    readFileSync(join(ROOT, "updater", "sysbuild", `sysbuild_${b}.conf`), "utf8")))
   .sort();
+const boards = [...new Set([
+  ...sysbuildFiles.map(f => f.match(/^mcuboot_(.+)\.overlay$/)?.[1]).filter(Boolean),
+  ...noMcuboot,
+])].sort();
+
+t("found the supported boards without MCUboot", noMcuboot.includes("heltec_t096"),
+  noMcuboot.join(", ") || "none");
+for (const b of noMcuboot) {
+  /* Sysbuild's CMakeLists.txt refuses this too; a stale overlay would say the
+   * board has a bootloader it does not build. */
+  t(`${b}: no MCUboot overlay beside a sysbuild fragment that turns it off`,
+    !sysbuildFiles.includes(`mcuboot_${b}.overlay`));
+}
 
 t("found the supported boards", boards.length >= 3, boards.join(", "));
 for (const b of boards) {
@@ -153,6 +170,18 @@ t("artifact fields are all optional",
 
 /* --- the subdirectory, which is what makes staging survivable ----------- */
 
+/* Espressif produces no merged.hex at all — a flat address->byte merge of an
+ * ESP image is meaningless — so its artifacts are separate images at separate
+ * offsets, and an entry with `parts` and no `file` must be legal. */
+const esp = buildEntry({
+  board: "xiao_esp32s3/esp32s3/procpu", tag: "v1",
+  parts: [{ name: "mcuboot.bin", offset: 0, bytes: buf("a") },
+          { name: "app.signed.bin", offset: 0x20000, bytes: buf("bb") }],
+});
+t("an Espressif entry is legal with parts and no merged hex",
+  !esp.file && esp.parts.length === 2 && esp.parts[1].offset === 0x20000);
+t("each part carries its own digest", esp.parts.every(p => /^[0-9a-f]{64}$/.test(p.sha256)));
+
 /* Every board produces a file called merged.hex and one called
  * dfu_application.zip. Staged flat, the second board silently overwrites the
  * first while the manifest still describes both. */
@@ -199,11 +228,11 @@ t("entryForBoard matches exactly, never approximately",
 
 const usbIx = { format: FORMAT, published: "z", boards: [
   { board: "a/x", usb: "nordic-serial-dfu", dir: "a_x", file: "merged.hex", published: "2020-01-01T00:00:00Z" },
-  { board: "b/y", usb: "something-else", dir: "b_y", file: "merged.hex", published: "2021-01-01T00:00:00Z" },
+  { board: "b/y", usb: "esptool", dir: "b_y", parts: [{ file: "m.bin", offset: 0 }], published: "2021-01-01T00:00:00Z" },
   { board: "c/z", usb: "nordic-serial-dfu", dir: "c_z", published: "2022-01-01T00:00:00Z" },
 ]};
 t("entriesForUsb filters by method",
-  fm.entriesForUsb(usbIx, "something-else").map(b => b.board).join() === "b/y");
+  fm.entriesForUsb(usbIx, "esptool").map(b => b.board).join() === "b/y");
 /* An entry with no flashable artifact is not offered: the button would fetch
  * `undefined` and fail after the user committed to a write. */
 t("entriesForUsb skips entries with nothing to write",
@@ -211,11 +240,17 @@ t("entriesForUsb skips entries with nothing to write",
 t("assetUrl points inside the board's subdirectory",
   fm.assetUrl({ dir: "xiao_ble_nrf52840" }, "merged.hex") ===
   "firmware/xiao_ble_nrf52840/merged.hex");
-t("usbEntries offers only methods the client speaks",
-  fm.usbEntries(usbIx, uf.SUPPORTED_METHODS).map(b => b.board).join() === "a/x");
+t("usbEntries offers every method the client speaks",
+  fm.usbEntries(usbIx, uf.SUPPORTED_METHODS).map(b => b.board).join() === "a/x,b/y");
+t("usbEntries still skips entries with nothing to write",
+  !fm.usbEntries(usbIx, uf.SUPPORTED_METHODS).some(b => b.board === "c/z"));
 t("entryIsFlashable wants the merged image",
   uf.entryIsFlashable({ usb: "nordic-serial-dfu", file: "merged.hex" }) &&
   !uf.entryIsFlashable({ usb: "nordic-serial-dfu" }));
+t("entryIsFlashable wants parts for a parts-based method",
+  uf.entryIsFlashable({ usb: "esptool", parts: [{ file: "m.bin", offset: 0 }] }) &&
+  !uf.entryIsFlashable({ usb: "esptool", file: "merged.hex" }) &&
+  !uf.entryIsFlashable({ usb: "nordic-serial-dfu", parts: [{}] }));
 
 /* --- the components actually use those fields --------------------------- */
 
@@ -231,6 +266,11 @@ const dialog = usb + ble;
 for (const key of ["file", "sha256", "tag", "bytes", "dfu", "dfuVersion", "board", "usb"]) {
   t(`a component reads entry.${key}`,
     new RegExp(`(newest|entry)(\\.value)?\\.${key}\\b`).test(dialog));
+}
+/* The ESP32-S3 has no single-file artifact at all, so these two are the whole
+ * of what its flasher writes and where. */
+for (const key of ["parts", "offset"]) {
+  t(`the serial flasher reads entry.${key}`, new RegExp(`\\.${key}\\b`).test(serial));
 }
 t("no component builds a firmware URL by hand",
   !/FIRMWARE_DIR\s*\+/.test(dialog) &&
@@ -289,6 +329,82 @@ t("versionOfHex does not hard-code a slot address",
   const v = versionOfHex(Buffer.from(lines.join("\n") + "\n"));
   t("versionOfHex finds slot0 by header magic, at any address", v === "7.8.9", String(v));
 }
+
+/* --- part offsets vs the partition table they claim to describe ----------
+ *
+ * A board with no single-file image is flashed as separate binaries at
+ * separate offsets, and those offsets ARE the partition table. The stager
+ * carries its own copy because CI stages from release assets and has no build
+ * tree to read a devicetree out of — so the copy has to be held down.
+ *
+ * This is worth a test rather than a comment because every mechanism that
+ * would normally catch it is blind here. `SPI_FLASH_MD5` verifies what was
+ * written at the offset it was written to, so a stale offset flashes clean
+ * AND reads back clean; MCUboot then finds no valid image where it looks, and
+ * its console is off on this part anyway (Trap 6). The whole failure is
+ * invisible from end to end.
+ *
+ * It has already happened once in this file's neighbourhood: versionOfHex
+ * hard-coded slot0 at 0x10000, which was the nRF54L's and nobody else's.
+ */
+for (const [boardKey, layout] of Object.entries(PART_LAYOUT)) {
+  const dtsi = readFileSync(join(ROOT, layout.dtsi), "utf8");
+  for (const part of layout.parts) {
+    /* `boot_partition: partition@0 {` — the label carries the meaning, the
+     * unit address carries the offset, and DT requires them to agree. */
+    const m = new RegExp(`${part.partition}:\\s*partition@([0-9a-fA-F]+)`).exec(dtsi);
+    t(`${boardKey}: ${part.name} sits at ${part.partition} in ${layout.dtsi}`,
+      m !== null && parseInt(m[1], 16) === part.offset,
+      m ? `dtsi 0x${m[1]} vs layout 0x${part.offset.toString(16)}`
+        : `no ${part.partition} in ${layout.dtsi}`);
+  }
+  /* An offset the flasher writes to but the table never mentions would be a
+   * part landing in whatever happens to follow. */
+  t(`${boardKey}: every part names a partition`,
+    layout.parts.every(p => p.partition && Number.isInteger(p.offset)));
+  t(`${boardKey}: part names are distinct`,
+    new Set(layout.parts.map(p => p.name)).size === layout.parts.length,
+    layout.parts.map(p => p.name).join(","));
+}
+
+/* Every board the stager knows a parts layout for must be one the client can
+ * flash by that route, and vice versa — a layout for a board whose USB method
+ * is not `esptool` would stage `parts` that no flasher reads. */
+{
+  const partsBoards = Object.keys(PART_LAYOUT).sort();
+  const espBoards = Object.entries(USB_METHODS)
+    .filter(([, m]) => m === "esptool").map(([b]) => b).sort();
+  t("PART_LAYOUT covers exactly the boards flashed as parts",
+    JSON.stringify(partsBoards) === JSON.stringify(espBoards),
+    `layout: ${partsBoards.join(",")} vs esptool: ${espBoards.join(",")}`);
+}
+
+/* A partition table that only one of the two images includes is the quiet
+ * way for MCUboot and the application to disagree about where slot0 is. Each
+ * parts board's application overlay and its MCUboot overlay must include the
+ * fragment the layout was checked against. */
+for (const [boardKey, layout] of Object.entries(PART_LAYOUT)) {
+  const frag = layout.dtsi.split("/").pop();
+  const app = readdirSync(join(ROOT, "updater/boards"))
+    .filter(f => f.startsWith(`${boardKey}_`) && f.endsWith(".overlay"));
+  t(`${boardKey}: has an application overlay`, app.length >= 1, app.join(","));
+  for (const f of app) {
+    t(`${boardKey}: ${f} includes ${frag}`,
+      readFileSync(join(ROOT, "updater/boards", f), "utf8").includes(`"../${frag}"`));
+  }
+  t(`${boardKey}: its MCUboot overlay includes ${frag}`,
+    readFileSync(join(ROOT, `updater/sysbuild/mcuboot_${boardKey}.overlay`), "utf8")
+      .includes(`"../${frag}"`));
+}
+
+/* The rename map is generated from the layout, so this asserts the generation
+ * rather than a second hand-written table — it would catch a layout entry
+ * whose `from` and `name` were swapped, or two boards disagreeing about what
+ * one build artifact is called. */
+t("STAGED_PART_NAME is derived from PART_LAYOUT",
+  Object.values(PART_LAYOUT).flatMap(b => b.parts)
+    .every(p => STAGED_PART_NAME[p.from[p.from.length - 1]] === p.name),
+  JSON.stringify(STAGED_PART_NAME));
 
 /* --- the release workflow vs the boards this repo can build --------------
  *
@@ -385,7 +501,8 @@ t("versionOfHex does not hard-code a slot address",
         .map(([, board, body]) => {
           const field = (k) => new RegExp(`^\\s*${k}:\\s*"?([^"\\s#]+)`, "m").exec(body)?.[1];
           return { board, slug: field("slug"), low: field("low"),
-                   slot0: field("slot0"), limit: field("limit") };
+                   slot0: field("slot0"), limit: field("limit"),
+                   mcuboot: field("mcuboot") };
         })
         .filter(r => r.low && r.slot0);
 
@@ -396,6 +513,7 @@ t("versionOfHex does not hard-code a slot address",
         xiao_ble_wio: "updater/nrf52840_partitions.dtsi",
         wio_tracker_l1: "updater/nrf52840_partitions.dtsi",
         rak4631: "updater/rak4631_partitions.dtsi",
+        heltec_t096: "updater/heltec_t096_partitions.dtsi",
       };
       /* An address for `<name>_partition`, written either way. Returns null
        * when the fragment does not set it at all — which is a legitimate
@@ -418,14 +536,35 @@ t("versionOfHex does not hard-code a slot address",
           continue;
         }
         const src = readFileSync(join(ROOT, rel), "utf8");
-        for (const [key, node] of [["low", "boot"], ["slot0", "slot0"]]) {
+        /* A board without MCUboot has one image: it starts at
+         * code_partition, which is both `low` and `slot0`, and must end
+         * below the filesystem, which is `limit` — 0xF4000 there would let
+         * a grown image run over the packages. With MCUboot, as before. */
+        const geometry = row.mcuboot === "false"
+          ? [["low", "code"], ["slot0", "code"], ["limit", "lfs"]]
+          : [["low", "boot"], ["slot0", "slot0"]];
+        for (const [key, node] of geometry) {
           const want = partAddr(src, node);
-          if (want === null) continue;
+          if (want === null) {
+            /* Skipped for an MCUboot table that leaves a node as the board
+             * has it; never for the no-MCUboot shape, which is all ours. */
+            if (row.mcuboot === "false") {
+              t(`${row.slug}: ${rel.split("/").pop()} declares ${node}_partition`, false);
+            }
+            continue;
+          }
           const got = parseInt(row[key], 16) & 0xffffff;
           t(`${row.slug}: build.yml ${key} matches ${rel.split("/").pop()}`,
             got === want,
             `yml 0x${got.toString(16)} vs dtsi 0x${want.toString(16)}`);
         }
+        /* And the flag itself agrees with updater/sysbuild/: a row that
+         * merges an MCUboot image for a board that builds none fails in CI,
+         * and the reverse publishes no bootloader. */
+        const boardKey = boardName(row.board);
+        t(`${row.slug}: build.yml mcuboot flag matches updater/sysbuild/`,
+          (row.mcuboot === "false") === noMcuboot.includes(boardKey),
+          `yml mcuboot=${row.mcuboot ?? "(default true)"}`);
       }
 
       /*
@@ -449,6 +588,27 @@ t("versionOfHex does not hard-code a slot address",
       t("every build.sh path that stages checks the build first",
         buildsThenStages.length === 0,
         `${buildsThenStages.length} west build call(s) fall through to merge_hex`);
+
+      /* A board whose images are flashed as parts must publish where they go,
+       * or the staging side has nothing to pass to --part and quietly drops it
+       * from the index. */
+      t("the workflow publishes a parts manifest",
+        /-parts\.txt/.test(workflow),
+        "a parts board needs its offsets published alongside its images");
+      t("...and web.yml consumes one",
+        /-parts\.txt/.test(readFileSync(join(ROOT, ".github/workflows/web.yml"), "utf8")));
+
+      /* The offsets themselves must not appear in either workflow: they live
+       * in PART_LAYOUT, held to the devicetree above. A literal here would be
+       * a copy nothing checks. */
+      for (const wf of ["build.yml", "web.yml"]) {
+        const text = readFileSync(join(ROOT, ".github/workflows", wf), "utf8");
+        const offsets = Object.values(PART_LAYOUT).flatMap(b => b.parts)
+          .map(p => `0x${p.offset.toString(16)}`)
+          .filter(o => o !== "0x0" && text.includes(o));
+        t(`${wf} writes down no part offsets of its own`, offsets.length === 0,
+          offsets.join(","));
+      }
     }
 
   }

@@ -66,20 +66,24 @@ jobs:
           # own copy of this list.
           #
           # slot0/low/limit are this board's partition geometry, from
-          # updater/nrf52840_partitions.dtsi and updater/rak4631_partitions.dtsi.
+          # updater/nrf52840_partitions.dtsi, updater/rak4631_partitions.dtsi
+          # and updater/heltec_t096_partitions.dtsi.
           # They are what the merged-image check asserts against;
           # stage-firmware.test.mjs holds them to the fragments.
           #
           # RAK's bootloader is built against SoftDevice S140 6.1.1 where
           # Seeed's is 7.3.0, so the RAK4631's application region starts one
-          # flash page lower. `slot0 in m` is a weak assertion — it passes for
-          # any address inside the image — so a row copied from the XIAO would
-          # look fine while checking nothing.
+          # flash page lower — and **no MCUboot**: internal flash above the
+          # application holds a 544 KB LittleFS fallback when no RAK15001 is
+          # fitted (updater/rak4631_partitions.dtsi). `mcuboot: "false"`
+          # publishes the application alone as merged.hex and no OTA zip; low
+          # and slot0 are code_partition, limit is where LittleFS starts.
           - board: rak4631/nrf52840
             slug: rak4631
+            mcuboot: "false"
             low: "0x26000"    # MBR + SoftDevice S140 6.1.1 sit below it
-            slot0: "0x30000"
-            limit: "0xf4000"  # uf2_boot_partition — overwriting it bricks USB
+            slot0: "0x26000"
+            limit: "0x6c000"  # lfs_partition (internal LittleFS fallback)
           # The XIAO nRF52840 with a Wio-SX1262 on its back: a *variant* of
           # xiao_ble. The slug is not the board name here, which is why the
           # stager reads the target out of <base>-board.txt rather than the
@@ -97,6 +101,24 @@ jobs:
             low: "0x27000"
             slot0: "0x31000"
             limit: "0xf4000"
+          # Heltec Mesh Node T096. Heltec's build of the bootloader, S140
+          # 6.1.1, so the RAK4631's 0x26000 — but **no MCUboot**: no external
+          # flash, so internal flash holds the application once and LittleFS
+          # (updater/heltec_t096_partitions.dtsi). `mcuboot: "false"` makes
+          # the staging step publish the application alone as merged.hex and
+          # no OTA zip; low and slot0 are both code_partition, and limit is
+          # where LittleFS starts, so a grown image cannot run over the
+          # packages. A custom board in updater/boards/heltec/.
+          - board: heltec_t096/nrf52840
+            slug: heltec_t096
+            mcuboot: "false"
+            low: "0x26000"
+            slot0: "0x26000"
+            limit: "0x6c000"  # lfs_partition
+          # NOT here: the ESP32-S3 boards. This container is Nordic's and
+          # carries no Xtensa toolchain, and the Espressif build additionally
+          # needs `west blobs fetch hal_espressif`. They are the second job
+          # below (build-esp32), not rows here.
     defaults:
       run:
         # REQUIRED, and not merely tidy. The toolchain image puts west, cmake
@@ -240,15 +262,32 @@ jobs:
           APP=updater/build/updater/zephyr
           BOOT=updater/build/mcuboot/zephyr
 
-          # MCUboot + the signed application in one image. zephyr.hex on its
-          # own links at slot0 and will NOT boot without a bootloader under
-          # it, so it is deliberately not published as a flashable artifact.
-          python3 updater/tools/merge_hex.py "out/${BASE}-merged.hex" \
-            "${BOOT}/zephyr.hex" "${APP}/zephyr.signed.hex"
+          # The matrix says whether the board has MCUboot; the build must
+          # agree, or the wrong branch below would publish the wrong image.
+          if [ "${{ matrix.mcuboot }}" = "false" ]; then
+            if grep -q '^SB_CONFIG_BOOTLOADER_MCUBOOT=y' updater/build/zephyr/.config; then
+              echo "::error::${{ matrix.slug }} is mcuboot: false here but its build has MCUboot"
+              exit 1
+            fi
+            # No bootloader image and no second slot: the application, linked
+            # at code_partition where the UF2 bootloader starts it, IS the
+            # flashable image. No OTA artifacts exist for this board; the web
+            # client tells the user it updates over USB only.
+            cp "${APP}/zephyr.hex" "out/${BASE}-merged.hex"
+          else
+            grep -q '^SB_CONFIG_BOOTLOADER_MCUBOOT=y' updater/build/zephyr/.config || {
+              echo "::error::${{ matrix.slug }} built without MCUboot; set mcuboot: \"false\" if meant"
+              exit 1; }
+            # MCUboot + the signed application in one image. zephyr.hex on its
+            # own links at slot0 and will NOT boot without a bootloader under
+            # it, so it is deliberately not published as a flashable artifact.
+            python3 updater/tools/merge_hex.py "out/${BASE}-merged.hex" \
+              "${BOOT}/zephyr.hex" "${APP}/zephyr.signed.hex"
 
-          # OTA update of the updater itself, for nRF Connect Device Manager.
-          cp updater/build/dfu_application.zip out/${BASE}-dfu.zip
-          cp ${APP}/zephyr.signed.bin          out/${BASE}-app.signed.bin
+            # OTA update of the updater itself, for nRF Connect Device Manager.
+            cp updater/build/dfu_application.zip out/${BASE}-dfu.zip
+            cp ${APP}/zephyr.signed.bin          out/${BASE}-app.signed.bin
+          fi
 
           # Where the bootloader takes a .uf2, that — not the hex — is the
           # file a user can install by dragging it onto the mass-storage device
@@ -366,6 +405,154 @@ jobs:
         if: always()
         run: echo "PATH=/usr/bin:$PATH" >> "$GITHUB_ENV"
 
+  # The ESP32-S3 boards: XIAO ESP32S3 + Wio-SX1262, Heltec Wireless Stick
+  # Lite V3 and Heltec WiFi LoRa 32 V4 (R8, a custom board under
+  # updater/boards/heltec/, found through BOARD_ROOT like the Wio Tracker L1).
+  #
+  # They do not fit the job above, for three reasons:
+  #
+  #  1. **A different toolchain.** The Nordic container has no Xtensa compiler,
+  #     so this job uses the Zephyr SDK installer action with only the
+  #     toolchain it needs.
+  #  2. **Blobs.** Espressif's HAL ships its radio as prebuilt libraries that
+  #     west fetches separately; without them the link fails late, on missing
+  #     symbols, long after anything points at the cause.
+  #  3. **No single-file image.** Every nRF board publishes a merged.hex that
+  #     a flasher writes at one address. These publish two binaries written
+  #     at two offsets, so they also publish where they go: the parts.txt
+  #     step asks the stager rather than writing the offsets down here.
+  build-esp32:
+    runs-on: ubuntu-latest
+    strategy:
+      # One board's failure must not cancel the other, and the release job
+      # tolerates a missing board.
+      fail-fast: false
+      matrix:
+        include:
+          - board: xiao_esp32s3/esp32s3/procpu
+            slug: xiao_esp32s3
+          - board: heltec_wireless_stick_lite_v3/esp32s3/procpu
+            slug: heltec_wireless_stick_lite_v3
+          - board: heltec_wifi_lora32_v4_r8/esp32s3/procpu
+            slug: heltec_wifi_lora32_v4_r8
+          # V4.2 and V4.3 in one image; not run on hardware.
+          - board: heltec_wifi_lora32_v4/esp32s3/procpu
+            slug: heltec_wifi_lora32_v4
+          # WSL3 plus the OLED; not run on hardware.
+          - board: heltec_wifi_lora32_v3/esp32s3/procpu
+            slug: heltec_wifi_lora32_v3
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the Zephyr SDK and toolchain
+        uses: zephyrproject-rtos/action-zephyr-setup@v1
+        with:
+          app-path: updater
+          # Must track the Zephyr SDK the NCS pin in updater/west.yml wants.
+          sdk-version: 1.0.1
+          toolchains: xtensa-espressif_esp32s3_zephyr-elf
+
+      - name: Fetch the Espressif blobs
+        # The radio is a prebuilt library, not source. Missing blobs surface
+        # as undefined references at link time with nothing naming the cause.
+        run: west blobs fetch hal_espressif
+
+      - name: Set the firmware version from the tag
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          python3 updater/tools/set_version.py "${GITHUB_REF_NAME}"
+          cat updater/VERSION
+
+      - name: Install esptool
+        # zephyr/soc/espressif/common/CMakeLists.txt invokes the bare name
+        # `esptool` from PATH in a post-build step, and a version that is
+        # merely present is not enough: 4.x rejects 5.x's hyphenated options
+        # and fails after both images have linked. build.sh checks the same.
+        run: pipx install 'esptool>=5.0.2' || pip install --user 'esptool>=5.0.2'
+
+      - name: Build firmware
+        run: west build -b ${{ matrix.board }} updater --build-dir updater/build
+
+      - name: Bluetooth and GDFU are actually in the image
+        # Silent by construction: a dropped Kconfig (missing blobs, a renamed
+        # symbol, a lora node that lost `status = "okay"`) leaves a firmware
+        # that builds, boots, and has no Bluetooth or no radio transport.
+        # Ask the generated .config, never the fragment.
+        run: |
+          CFG=updater/build/updater/zephyr/.config
+          grep -q '^CONFIG_BT=y' "$CFG" || {
+            echo "::error::CONFIG_BT is not set in the built image"; exit 1; }
+          if grep -q '^CONFIG_BT_CENTRAL=y' "$CFG"; then
+            echo "::error::CONFIG_BT_CENTRAL is set — this project has no BLE DFU"
+            exit 1; fi
+          grep -q '^CONFIG_APP_GDFU=y' "$CFG" || {
+            echo "::error::CONFIG_APP_GDFU is not set — this board's GDFU transport is missing"
+            exit 1; }
+
+      - name: Stage release artifacts
+        run: |
+          mkdir -p out
+          VER="${GITHUB_REF_NAME}"
+          [[ "$GITHUB_REF" == refs/tags/* ]] || VER="dev-${GITHUB_SHA::7}"
+          BASE="gdfu_updater-${VER}-${{ matrix.slug }}"
+
+          # Same contract as the Nordic job: the build writes down what it
+          # built, and the staging side reads it back.
+          echo "${{ matrix.board }}" > "out/${BASE}-board.txt"
+
+          # WHERE each piece goes comes from the stager's PART_LAYOUT, which a
+          # test holds against the board's partition table, so no offset is
+          # written down here or in web.yml where a third copy could rot.
+          : > "out/${BASE}-parts.txt"
+          node web/tools/stage-firmware.mjs \
+            --board ${{ matrix.board }} --emit-parts > parts.tsv
+          [ -s parts.tsv ] || { echo "::error::stager emitted no parts layout"; exit 1; }
+          while IFS=$'\t' read -r src name off; do
+            cp "updater/build/${src}" "out/${BASE}-${name}"
+            echo "${name}@${off}" >> "out/${BASE}-parts.txt"
+          done < parts.tsv
+          cat "out/${BASE}-parts.txt"
+
+          # OTA update of the updater itself, same as every other board.
+          cp updater/build/dfu_application.zip "out/${BASE}-dfu.zip"
+          cp updater/build/updater/zephyr/zephyr.elf "out/${BASE}.elf"
+          ls -la out/
+
+      - name: Verify the images fit their partitions
+        # The parts-board equivalent of the merged-image overlap check: each
+        # image must fit in the gap before the next offset. A bootloader that
+        # has grown past its partition would otherwise be published, flash
+        # clean, verify clean (MD5 checks what was written where it was
+        # written) and not boot.
+        run: |
+          python3 - <<'EOF'
+          import glob, os
+          base = glob.glob("out/*-parts.txt")[0]
+          parts = []
+          for line in open(base):
+              line = line.strip()
+              if not line:
+                  continue
+              name, off = line.rsplit("@", 1)
+              path = os.path.join("out", os.path.basename(base)[:-len("parts.txt")] + name)
+              parts.append((int(off, 16), name, os.path.getsize(path)))
+          parts.sort()
+          print(parts)
+          for i, (off, name, size) in enumerate(parts):
+              assert size > 0, f"{name} is empty"
+              if i + 1 < len(parts):
+                  nxt = parts[i + 1][0]
+                  assert off + size <= nxt, (
+                      f"{name} is {size} bytes at {off:#x} and runs into "
+                      f"{parts[i + 1][1]} at {nxt:#x}")
+          EOF
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: firmware-${{ matrix.slug }}
+          path: out/*
+
   # Attaching happens once, after every board has built.
   #
   # Not in the matrix: two jobs calling action-gh-release for the same tag
@@ -374,7 +561,7 @@ jobs:
   # attaching them in one step also means a release is never half-populated
   # while a board is still compiling.
   release:
-    needs: [build]
+    needs: [build, build-esp32]
     # `!cancelled()` rather than the default "all needs succeeded".
     #
     # The matrix already says a board's failure must not cancel the others,

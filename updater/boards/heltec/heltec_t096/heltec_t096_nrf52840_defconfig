@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT
+
+CONFIG_ARM_MPU=y
+CONFIG_HW_STACK_PROTECTION=y
+CONFIG_GPIO=y
+CONFIG_SERIAL=y
+CONFIG_CONSOLE=y
+
+# Heltec's build of the Adafruit nRF52 bootloader (S140 6.1.1), which takes
+# UF2. The application links at code_partition (0x26000), straight above the
+# SoftDevice: there is no MCUboot on this board.
+CONFIG_BUILD_OUTPUT_UF2=y
+CONFIG_USE_DT_CODE_PARTITION=y

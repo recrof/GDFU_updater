@@ -1,0 +1,262 @@
+/*
+ * Heltec WiFi LoRa 32 V4 — ESP32-S3R2 + SX1262 + GC1109 (V4.2) or KCT8103L
+ * (V4.3) front end + SSD1306 OLED. Not the R8 variant
+ * (heltec_wifi_lora32_v4_r8), which moves Vext, the LED and the battery gate.
+ *
+ * **Not run on hardware.** Ported from ZephCore's out-of-tree boards (MIT,
+ * zephcore/boards/esp32/heltec_wifi_lora32_v4 and _v43), peripheral nodes
+ * after upstream's heltec_wifi_lora32_v3 (Apache-2.0), every pin
+ * cross-checked against MeshCore's variants/heltec_v4 (platformio.ini,
+ * pins_arduino.h, HeltecV4Board.cpp, LoRaFEMControl.cpp). GPS, the TFT
+ * variant and WiFi are not described.
+ *
+ * The partition table is NOT here: it comes from
+ * updater/esp32s3_partitions.dtsi via the application and MCUboot overlays.
+ *
+ * GPIO32..53 are `gpio1` pins 0..21: GPIO35 is gpio1 3, GPIO36 gpio1 4,
+ * GPIO37 gpio1 5, GPIO46 gpio1 14.
+ *
+ * SPDX-License-Identifier: MIT
+ */
+
+/dts-v1/;
+
+#include <espressif/esp32s3/esp32s3_r2.dtsi>
+#include "heltec_wifi_lora32_v4-pinctrl.dtsi"
+#include <zephyr/dt-bindings/input/input-event-codes.h>
+#include <zephyr/dt-bindings/lora/sx126x.h>
+#include <zephyr/dt-bindings/adc/adc.h>
+#include <espressif/partitions_0x0_amp_16M.dtsi>
+
+/* The 16 MB external part (ZephCore). The flash size in each image's header
+ * comes from this node, and MCUboot's header is the one the flash driver
+ * believes; the MCUboot overlay restates it (notes/boards.md). */
+&flash0 {
+	reg = <0x0 DT_SIZE_M(16)>;
+};
+
+/ {
+	model = "Heltec WiFi LoRa 32 V4 PROCPU";
+	compatible = "heltec,wifi-lora32-v4";
+
+	aliases {
+		led0 = &led0;
+		uart-0 = &uart0;
+		i2c-0 = &i2c0;
+		lora0 = &lora0;
+		sw0 = &button0;
+		watchdog0 = &wdt0;
+	};
+
+	chosen {
+		zephyr,sram = &sram1;
+		/* USB-Serial-JTAG: the USB-C goes straight to the S3. */
+		zephyr,console = &usb_serial;
+		zephyr,shell-uart = &usb_serial;
+		zephyr,flash = &flash0;
+		zephyr,code-partition = &slot0_partition;
+		zephyr,bt-hci = &esp32_bt_hci;
+		zephyr,display = &ssd1306_128x64;
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		/* The white LED, GPIO35 (MeshCore LED_BUILTIN / P_LORA_TX_LED). */
+		led0: led {
+			gpios = <&gpio1 3 GPIO_ACTIVE_HIGH>;
+			label = "White LED";
+		};
+	};
+
+	/* PRG/BOOT, GPIO0, active low, the board's only user button (and the
+	 * ROM loader's strap). */
+	buttons: buttons {
+		compatible = "gpio-keys";
+
+		button0: button_0 {
+			gpios = <&gpio0 0 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
+			label = "PRG";
+			zephyr,code = <INPUT_KEY_0>;
+		};
+	};
+
+	/* 390k / 100k divider from VBAT to GPIO1 (ADC unit 1 channel 0 =
+	 * `&adc0`), gated by ADC_Ctrl on GPIO37, **active HIGH** on the V4
+	 * (MeshCore HeltecV4Board::getBattMilliVolts() drives it HIGH to read;
+	 * ZephCore's vbat-enable regulator likewise). The V3 gate is active low;
+	 * this one is not. */
+	vbatt: vbatt {
+		compatible = "voltage-divider";
+		io-channels = <&adc0 0>;
+		output-ohms = <100000>;
+		full-ohms = <(100000 + 390000)>;
+		power-gpios = <&gpio1 5 GPIO_ACTIVE_HIGH>;	/* GPIO37 ADC_Ctrl */
+		power-on-sample-delay-us = <1000>;
+		/* adc_esp32 refuses a sequence with `calibrate` set (-ENOTSUP). */
+		skip-calibration;
+	};
+};
+
+&adc0 {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	/* adc_esp32 accepts only ADC_ACQ_TIME_DEFAULT. */
+	channel@0 {
+		reg = <0>;
+		zephyr,gain = "ADC_GAIN_1";
+		zephyr,reference = "ADC_REF_INTERNAL";
+		zephyr,acquisition-time = <ADC_ACQ_TIME_DEFAULT>;
+		zephyr,resolution = <12>;
+	};
+};
+
+/* ADC unit 2 would be GPIO11, the SX1262's MISO. */
+&adc1 {
+	status = "disabled";
+};
+
+&gpio0 {
+	status = "okay";
+
+	/* VFEM_Ctrl, GPIO7: the front end's LDO, on both revisions
+	 * (MeshCore P_LORA_PA_POWER, driven high in LoRaFEMControl::init()). */
+	fem_power {
+		gpio-hog;
+		gpios = <7 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "vfem-ctrl";
+	};
+};
+
+&gpio1 {
+	status = "okay";
+
+	/* Vext, GPIO36, active LOW (PMOS switch; ZephCore). Powers the OLED.
+	 * MeshCore's heltec_v4 says PIN_VEXT_EN_ACTIVE=HIGH, but it never
+	 * asserts the pin: begin() leaves it at the "inactive" level, LOW,
+	 * which is what switches the rail on. Held on from boot, before the
+	 * display driver starts. */
+	vext {
+		gpio-hog;
+		gpios = <4 GPIO_ACTIVE_LOW>;
+		output-high;
+		line-name = "vext";
+	};
+};
+
+&uart0 {
+	status = "okay";
+	current-speed = <115200>;
+	pinctrl-0 = <&uart0_default>;
+	pinctrl-names = "default";
+};
+
+&usb_serial {
+	status = "okay";
+};
+
+&i2c0 {
+	status = "okay";
+	clock-frequency = <I2C_BITRATE_FAST>;
+	pinctrl-0 = <&i2c0_default>;
+	pinctrl-names = "default";
+
+	ssd1306_128x64: display-controller@3c {
+		compatible = "solomon,ssd1306";
+		reg = <0x3c>;
+		width = <128>;
+		height = <64>;
+		segment-offset = <0>;
+		page-offset = <0>;
+		display-offset = <0>;
+		multiplex-ratio = <63>;
+		segment-remap;
+		com-invdir;
+		inversion-on;
+		prechargep = <0x22>;
+		reset-gpios = <&gpio0 21 GPIO_ACTIVE_LOW>;	/* RST_OLED */
+		ready-time-ms = <100>;
+	};
+};
+
+&spi2 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	status = "okay";
+	pinctrl-0 = <&spim2_default>;
+	pinctrl-names = "default";
+
+	cs-gpios = <&gpio0 8 GPIO_ACTIVE_LOW>;		/* NSS */
+
+	/*
+	 * SX1262 behind one of two front ends, **one target for both**.
+	 *
+	 * Heltec sells V4.2 and V4.3 as "V4". MeshCore tells them apart at run
+	 * time from GPIO2's default pull; ZephCore ships two boards. Here both
+	 * TX-select pins are listed in `tx-enable-gpios` and driven together
+	 * (high in TX, low otherwise), which is right for either chip:
+	 *
+	 *   rev   FEM       CSD    TX select                 path select
+	 *   V4.2  GC1109    GPIO2  CPS = GPIO46 (high = PA)  CTX from DIO2
+	 *   V4.3  KCT8103L  GPIO2  CTX = GPIO5  (high = TX,  CPS from DIO2
+	 *                                        low = LNA)
+	 *
+	 * **Each revision ignores the other's pin.** Neither MeshCore's
+	 * variants/heltec_v4 (OLED or TFT builds) nor ZephCore's v4/v43 boards
+	 * use GPIO5 on V4.2 or GPIO46 on V4.3 for anything; each drives only its
+	 * own revision's pin and leaves the other unconfigured. GPIO46 is a boot
+	 * strap: it is released at reset and driven low only after boot, so
+	 * strapping is unaffected.
+	 *
+	 * RX is therefore CPS low on V4.2 (MeshCore's RX state) and CTX low =
+	 * LNA on for V4.3 (as the R8 here, and ZephCore's default). CSD is
+	 * `antenna-enable-gpios`, active from init. VFEM (GPIO7) is the hog
+	 * above. **Not run on hardware.**
+	 */
+	lora0: modem@0 {
+		compatible = "semtech,sx1262";
+		reg = <0>;
+		reset-gpios = <&gpio0 12 (GPIO_OPEN_DRAIN | GPIO_ACTIVE_LOW)>;
+		busy-gpios = <&gpio0 13 GPIO_ACTIVE_HIGH>;
+		dio1-gpios = <&gpio0 14 (GPIO_PULL_DOWN | GPIO_ACTIVE_HIGH)>;
+		antenna-enable-gpios = <&gpio0 2 GPIO_ACTIVE_HIGH>;	/* CSD, both revs */
+		tx-enable-gpios = <&gpio1 14 GPIO_ACTIVE_HIGH>,		/* V4.2 GC1109 CPS */
+				  <&gpio0 5 GPIO_ACTIVE_HIGH>;		/* V4.3 KCT8103L CTX */
+		dio2-tx-enable;
+		dio3-tcxo-voltage = <SX126X_DIO3_TCXO_1V8>;
+		tcxo-power-startup-delay-ms = <5>;
+		rx-boosted;
+		spi-max-frequency = <4000000>;
+	};
+};
+
+&timer0 {
+	status = "okay";
+};
+
+&timer1 {
+	status = "okay";
+};
+
+&timer2 {
+	status = "okay";
+};
+
+&timer3 {
+	status = "okay";
+};
+
+&wdt0 {
+	status = "okay";
+};
+
+&trng0 {
+	status = "okay";
+};
+
+&esp32_bt_hci {
+	status = "okay";
+};

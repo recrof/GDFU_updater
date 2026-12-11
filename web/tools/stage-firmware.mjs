@@ -4,6 +4,7 @@
  *
  *   node web/tools/stage-firmware.mjs --board TARGET [--out DIR] [--tag NAME]
  *                                     [--hex FILE] [--uf2 FILE] [--dfu FILE]
+ *                                     [--part FILE@OFFSET]... [--emit-parts]
  *
  * Defaults: DIR = web/firmware, tag = "local", and --hex/--uf2/--dfu fall back
  * to the conventional names inside the board's build directory.
@@ -83,9 +84,25 @@ export const USB_METHODS = {
    * nordic-dfu-serial.js). */
   rak4631: "nordic-serial-dfu",
 
+  /* The Espressif ROM loader, on every ESP32-S3 board: the XIAO ESP32S3 and
+   * the Heltec V4 over their USB-Serial-JTAG, the Heltec Wireless Stick Lite
+   * V3 and WiFi LoRa 32 V3 through a CP2102 UART bridge. The reset wiring differs and esptool.js
+   * picks it from the port's USB vendor id; the protocol and the artifacts
+   * are the same. None has a single-file image: see PART_LAYOUT. */
+  xiao_esp32s3: "esptool",
+  heltec_wireless_stick_lite_v3: "esptool",
+  heltec_wifi_lora32_v4_r8: "esptool",
+  heltec_wifi_lora32_v4: "esptool",
+  heltec_wifi_lora32_v3: "esptool",
+
   /* Seeed's build of the same bootloader (OTAFIX 0.9.2, S140 7.3.0), so the
    * XIAO's addresses. */
   wio_tracker_l1: "nordic-serial-dfu",
+
+  /* Heltec's build of it (USB "Heltec AutoMation" / "Tracker", 239A:0071 in
+   * the bootloader), S140 6.1.1, so the RAK4631's 0x26000. No MCUboot on this
+   * board: merged.hex is the application alone, and there is no OTA image. */
+  heltec_t096: "nordic-serial-dfu",
 };
 
 /** The board *name* out of a full target: "xiao_ble/nrf52840" -> "xiao_ble". */
@@ -99,6 +116,57 @@ export const boardDir = (target) => String(target).replace(/\//g, "_");
 export function usbMethod(target) {
   return USB_METHODS[boardName(target)] ?? null;
 }
+
+/*
+ * Boards with no single-file image: which images go where.
+ *
+ * The Espressif build produces two separate binaries that are flashed at two
+ * separate offsets, and **those offsets are the partition table**. They are
+ * written here because the staging step in CI works from release assets and
+ * has no build directory to read a devicetree out of. A copy of a number
+ * that lives somewhere else is exactly what this repo makes a test hold
+ * down, so `stage-firmware.test.mjs` parses `dtsi` below and fails if the two
+ * disagree.
+ *
+ * Getting this wrong is silent and expensive. `SPI_FLASH_MD5` verifies what
+ * was written *at the offset it was written to*, so a stale offset here
+ * flashes clean, reads back clean, and produces a board that does not boot,
+ * with the bootloader's own console off.
+ *
+ *   name       what it is called once staged. Both images are `zephyr*.bin`
+ *              inside their own build subdirectory and would collide in one
+ *              staging directory.
+ *   from       where the local build leaves it, relative to the build dir.
+ *   offset     flash offset, and must equal `partition`'s address in `dtsi`.
+ *
+ * The ESP32-S3 boards share one partition table (esp32s3_partitions.dtsi),
+ * and an S3 loads its second-stage bootloader from 0x0. Both Heltec V4 boards
+ * grow the last partition (LittleFS) to their 16 MB, which moves no offset here.
+ */
+const ESP32S3_PARTS = {
+  dtsi: "updater/esp32s3_partitions.dtsi",
+  parts: [
+    { name: "mcuboot.bin", from: ["mcuboot", "zephyr", "zephyr.bin"],
+      offset: 0x0, partition: "boot_partition" },
+    { name: "app.signed.bin", from: ["updater", "zephyr", "zephyr.signed.bin"],
+      offset: 0x20000, partition: "slot0_partition" },
+  ],
+};
+
+export const PART_LAYOUT = {
+  xiao_esp32s3: ESP32S3_PARTS,
+  heltec_wireless_stick_lite_v3: ESP32S3_PARTS,
+  heltec_wifi_lora32_v4_r8: ESP32S3_PARTS,
+  heltec_wifi_lora32_v4: ESP32S3_PARTS,
+  heltec_wifi_lora32_v3: ESP32S3_PARTS,
+};
+
+/** Staged name for a build artifact, e.g. "zephyr.signed.bin" ->
+ *  "app.signed.bin". Derived from PART_LAYOUT so the rename and the layout
+ *  cannot describe different files. */
+export const STAGED_PART_NAME = Object.fromEntries(
+  Object.values(PART_LAYOUT).flatMap(b =>
+    b.parts.map(p => [p.from[p.from.length - 1], p.name])));
 
 /* The exact keys a client reads out of one board entry. Exported so a test can
  * hold the two sides together. */
@@ -114,12 +182,16 @@ export const ENTRY_KEYS = [
   /* Which USB flasher applies, and the subdirectory the files are in. */
   "usb", "dir",
   "tag", "published",
-  /* The single-file USB artifact (merged.hex). */
+  /* The single-file USB artifact (merged.hex). Absent on Espressif, where a
+   * flat address->byte merge is meaningless; that board uses `parts`. */
   "file", "bytes", "sha256", "version",
   /* The signed application, for updating over Bluetooth. Every board has one. */
   "dfu", "dfuBytes", "dfuSha256", "dfuVersion",
   /* The drag-and-drop artifact, where the bootloader takes one. */
   "uf2", "uf2Bytes", "uf2Sha256",
+  /* Espressif: [{ file, offset, bytes, sha256 }], each written at its own
+   * flash offset. There is no merged image to fall back on. */
+  "parts",
 ];
 
 /* Top-level keys. Deliberately tiny: everything that varies per board belongs
@@ -160,7 +232,7 @@ export function versionOfHex(bytes) {
  * `hex`, `uf2` and `dfu` are each optional: a local build may lack one, and
  * a release predating MCUboot has no OTA zip at all.
  */
-export function buildEntry({ board, tag, hex = null, uf2 = null, dfu = null }) {
+export function buildEntry({ board, tag, hex = null, uf2 = null, dfu = null, parts = null }) {
   const e = {
     board,
     usb: usbMethod(board),
@@ -184,6 +256,11 @@ export function buildEntry({ board, tag, hex = null, uf2 = null, dfu = null }) {
     e.uf2 = uf2.name;
     e.uf2Bytes = uf2.bytes.length;
     e.uf2Sha256 = sha256(uf2.bytes);
+  }
+  if (parts?.length) {
+    e.parts = parts.map(p => ({
+      file: p.name, offset: p.offset, bytes: p.bytes.length, sha256: sha256(p.bytes),
+    }));
   }
   return e;
 }
@@ -226,6 +303,8 @@ function readIfPresent(path) {
 function main(argv) {
   let board = null, out = join(WEB, "firmware"), tag = "local";
   let hexPath = null, uf2Path = null, dfuPath = null, buildDir = null;
+  const partArgs = [];
+  let emitParts = false;
 
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -236,6 +315,8 @@ function main(argv) {
     else if (a === "--uf2") uf2Path = resolve(argv[++i]);
     else if (a === "--dfu") dfuPath = resolve(argv[++i]);
     else if (a === "--build-dir") buildDir = resolve(argv[++i]);
+    else if (a === "--part") partArgs.push(argv[++i]);
+    else if (a === "--emit-parts") emitParts = true;
     else if (!hexPath) hexPath = resolve(a);   /* positional hex, as before */
     else { console.error(`error: unexpected argument ${a}`); process.exit(1); }
   }
@@ -251,12 +332,34 @@ function main(argv) {
     process.exit(1);
   }
 
+  /* `--emit-parts` prints this board's parts layout and exits, one TSV row per
+   * image (`mcuboot/zephyr/zephyr.bin<TAB>mcuboot.bin<TAB>0x0`), so the
+   * release workflow can publish a parts board without writing an offset down:
+   * CI stages from release assets and has no build tree to read a devicetree
+   * from. Nothing is printed for a board with a single-file image. */
+  if (emitParts) {
+    for (const part of PART_LAYOUT[boardName(board)]?.parts ?? []) {
+      process.stdout.write(`${part.from.join("/")}\t${part.name}\t0x${part.offset.toString(16)}\n`);
+    }
+    return;
+  }
+
   /* Conventional artifact names inside the build directory, so the caller only
    * has to say which board it built. */
   if (buildDir) {
-    hexPath ??= join(buildDir, "merged.hex");
-    uf2Path ??= join(buildDir, "merged.uf2");
+    /* A parts board has no merged image, and a stale one left in the build
+     * directory (a hex merged before this was known) must not be staged. */
+    if (!PART_LAYOUT[boardName(board)]) {
+      hexPath ??= join(buildDir, "merged.hex");
+      uf2Path ??= join(buildDir, "merged.uf2");
+    }
     dfuPath ??= join(buildDir, "dfu_application.zip");
+    const layout = PART_LAYOUT[boardName(board)];
+    if (!partArgs.length && layout) {
+      for (const part of layout.parts) {
+        partArgs.push(`${join(buildDir, ...part.from)}@${part.offset}`);
+      }
+    }
   }
 
   const dir = join(out, boardDir(board));
@@ -276,7 +379,9 @@ function main(argv) {
       console.error(`note: could not read the image version from ${basename(hexPath)}: ${e.message}`);
     }
     writeFileSync(join(dir, hex.name), hexBytes);
-  } else {
+  } else if (!PART_LAYOUT[boardName(board)]) {
+    /* Asked of PART_LAYOUT: "has no single-file image" is what having a
+     * `parts` entry means, so a further Espressif board is not remembered here. */
     console.error(`note: ${hexPath} missing — "Flash newest" over USB will be unavailable`);
   }
 
@@ -305,7 +410,28 @@ function main(argv) {
     writeFileSync(join(dir, uf2.name), uf2Bytes);
   }
 
-  const entry = buildEntry({ board, tag, hex, uf2, dfu });
+  /* --- Espressif: separate images at separate offsets ------------------ */
+  const parts = [];
+  for (const spec of partArgs) {
+    const at = spec.lastIndexOf("@");
+    if (at < 0) { console.error(`error: --part wants FILE@OFFSET, got ${spec}`); process.exit(1); }
+    const p = resolve(spec.slice(0, at));
+    const offset = Number(spec.slice(at + 1));
+    if (!Number.isInteger(offset) || offset < 0) {
+      console.error(`error: --part offset is not a number: ${spec}`); process.exit(1);
+    }
+    const bytes = readIfPresent(p);
+    if (!bytes) { console.error(`note: ${p} missing — skipping that part`); continue; }
+    /* Both images are called zephyr*.bin in their own build subdirectory and
+     * would collide in one staging directory; the names they land under say
+     * which is which. A part handed over already named (CI stages from release
+     * assets) keeps the name it arrived with. */
+    const name = STAGED_PART_NAME[basename(p)] ?? basename(p);
+    writeFileSync(join(dir, name), bytes);
+    parts.push({ name, offset, bytes });
+  }
+
+  const entry = buildEntry({ board, tag, hex, uf2, dfu, parts });
   const index = mergeIndex(readIndex(join(out, "manifest.json")), entry);
   writeFileSync(join(out, "manifest.json"), JSON.stringify(index, null, 2) + "\n");
 
@@ -315,6 +441,9 @@ function main(argv) {
   if (hex) console.error(`  hex    ${entry.file} (${entry.bytes} bytes, v${entry.version ?? "?"})`);
   if (dfu) console.error(`  dfu    ${entry.dfu} (${entry.dfuBytes} bytes, v${entry.dfuVersion ?? "?"})`);
   if (uf2) console.error(`  uf2    ${entry.uf2} (${entry.uf2Bytes} bytes)`);
+  for (const p of entry.parts ?? []) {
+    console.error(`  part   ${p.file} @ 0x${p.offset.toString(16)} (${p.bytes} bytes)`);
+  }
   console.error(`  manifest now lists: ${index.boards.map(b => b.board).join(", ")}`);
 }
 

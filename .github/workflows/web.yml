@@ -147,6 +147,14 @@ jobs:
       - name: LED scheme tests
         run: node web/test/led-scheme.test.mjs
 
+      # The on-device UI's input, across display boards. ui.c handles a
+      # five-way joystick or one button made into two codes by a
+      # zephyr,input-longpress node; both compile and draw on any board, so a
+      # board whose keys report codes ui.c does not branch on is a screen
+      # nobody can move.
+      - name: UI input tests
+        run: node web/test/ui-input.test.mjs
+
       # Battery monitoring. The important half is what a board that cannot
       # measure charging does: `chg`/`ext` are
       # omitted rather than sent false, because a resistor divider reads a full
@@ -177,6 +185,12 @@ jobs:
 
       - name: Nordic serial DFU tests
         run: node web/test/nordic-dfu-serial.test.mjs
+
+      - name: ESP32 ROM loader tests
+        run: node web/test/esptool.test.mjs
+
+      - name: MD5 tests
+        run: node web/test/md5.test.mjs
 
       # Firmware-file inspection: is this a legacy DFU package, is it intact, and can the device in front of the user flash it.
       # Every fixture is built in the test, and the ZIP writer there is
@@ -305,6 +319,11 @@ jobs:
           gh release download "${TAG}" --pattern '*-merged.hex' --dir assets --clobber || true
           gh release download "${TAG}" --pattern '*-merged.uf2' --dir assets --clobber || true
           gh release download "${TAG}" --pattern '*-dfu.zip'    --dir assets --clobber || true
+          # A board with no single-file image publishes its pieces plus a
+          # parts.txt saying where each one goes. Both patterns are harmless
+          # for boards that publish neither.
+          gh release download "${TAG}" --pattern '*-parts.txt'  --dir assets --clobber || true
+          gh release download "${TAG}" --pattern '*.bin'        --dir assets --clobber || true
           ls -la assets/
 
           # Same script a developer runs locally, so the manifest schema has
@@ -319,12 +338,60 @@ jobs:
             [ -n "${board}" ] || { echo "::warning::${marker} is empty — skipping"; continue; }
             echo "--- staging ${board}"
 
+            # A board with no single-file image ships <base>-parts.txt, one
+            # `name@offset` per line, written by the build from the stager's
+            # own layout. Nothing here knows an offset; this loop only moves
+            # files and passes the numbers through.
+            #
+            # The copy is not busywork: assets carry the release-wide prefix
+            # (`...-v1.0-xiao_esp32s3-mcuboot.bin`) and the stager names a
+            # staged part after the file it was handed. Without the rename,
+            # CI would publish part filenames that a local `./build.sh` never
+            # produces, and the manifest would differ by which machine wrote
+            # it.
+            # `${a[@]+"${a[@]}"}` at the call, not a bare `"${a[@]}"`: this
+            # step runs under `set -u`, and expanding an empty array that way
+            # is an unbound-variable error in bash 3.x. Every single-file
+            # board takes that path, so it would be the common case failing,
+            # not the new one.
+            partargs=()
+            if [ -f "${base}-parts.txt" ]; then
+              partdir="$(mktemp -d)"
+              want=0
+              missing=""
+              while IFS='@' read -r name off; do
+                [ -n "${name}" ] || continue
+                want=$((want + 1))
+                if [ ! -f "${base}-${name}" ]; then
+                  missing="${missing} ${name}"
+                  continue
+                fi
+                cp "${base}-${name}" "${partdir}/${name}"
+                partargs+=(--part "${partdir}/${name}@${off}")
+              done < "${base}-parts.txt"
+
+              # All or nothing. A partial parts board is worse than an absent
+              # one: the client would offer it, the flasher would write it,
+              # and a board that got a bootloader and no application does not
+              # boot and has no console to say so (Trap 6). "This release has
+              # no ESP32 build" is a true statement a user can act on.
+              if [ -n "${missing}" ]; then
+                echo "::warning::${board}: not published:${missing} — skipping this board entirely"
+                continue
+              fi
+              if [ "${want}" -eq 0 ]; then
+                echo "::warning::${board}: parts.txt is empty — skipping"
+                continue
+              fi
+            fi
+
             node web/tools/stage-firmware.mjs \
               --board "${board}" \
               --out _site/firmware --tag "${TAG}" \
               --hex "${base}-merged.hex" \
               --uf2 "${base}-merged.uf2" \
-              --dfu "${base}-dfu.zip"
+              --dfu "${base}-dfu.zip" \
+              ${partargs[@]+"${partargs[@]}"}
             staged=$((staged + 1))
           done
 

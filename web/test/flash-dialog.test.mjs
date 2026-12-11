@@ -62,6 +62,66 @@ const MANIFEST = {
       file: "merged.hex", bytes: 922414, sha256: "c".repeat(64), version: "1.0.0",
       uf2: "merged.uf2",
     },
+    /* No MCUboot: merged.hex is the application alone, no version header to
+     * read, and no OTA image (`dfu` absent). Still flashed over USB. */
+    {
+      board: "heltec_t096/nrf52840", usb: "nordic-serial-dfu",
+      dir: "heltec_t096_nrf52840", tag: "v1.0.0",
+      published: "2026-08-01T00:00:00Z",
+      file: "merged.hex", bytes: 727000, sha256: "d".repeat(64),
+      uf2: "merged.uf2",
+    },
+    /* The ESP32-S3 boards: no merged hex, two images at two offsets. */
+    {
+      board: "xiao_esp32s3/esp32s3/procpu", usb: "esptool",
+      dir: "xiao_esp32s3_esp32s3_procpu", tag: "v1.0.0",
+      published: "2026-08-01T00:00:00Z",
+      dfu: "dfu_application.zip", dfuVersion: "1.0.0",
+      parts: [
+        { file: "mcuboot.bin", offset: 0, bytes: 55408, sha256: "d".repeat(64) },
+        { file: "app.signed.bin", offset: 0x20000, bytes: 437960, sha256: "e".repeat(64) },
+      ],
+    },
+    {
+      board: "heltec_wireless_stick_lite_v3/esp32s3/procpu", usb: "esptool",
+      dir: "heltec_wireless_stick_lite_v3_esp32s3_procpu", tag: "v1.0.0",
+      published: "2026-08-01T00:00:00Z",
+      dfu: "dfu_application.zip", dfuVersion: "1.0.0",
+      parts: [
+        { file: "mcuboot.bin", offset: 0, bytes: 55760, sha256: "f".repeat(64) },
+        { file: "app.signed.bin", offset: 0x20000, bytes: 441228, sha256: "1".repeat(64) },
+      ],
+    },
+    {
+      board: "heltec_wifi_lora32_v4_r8/esp32s3/procpu", usb: "esptool",
+      dir: "heltec_wifi_lora32_v4_r8_esp32s3_procpu", tag: "v1.0.0",
+      published: "2026-08-01T00:00:00Z",
+      dfu: "dfu_application.zip", dfuVersion: "1.0.0",
+      parts: [
+        { file: "mcuboot.bin", offset: 0, bytes: 55584, sha256: "2".repeat(64) },
+        { file: "app.signed.bin", offset: 0x20000, bytes: 445080, sha256: "3".repeat(64) },
+      ],
+    },
+    {
+      board: "heltec_wifi_lora32_v4/esp32s3/procpu", usb: "esptool",
+      dir: "heltec_wifi_lora32_v4_esp32s3_procpu", tag: "v1.0.0",
+      published: "2026-08-01T00:00:00Z",
+      dfu: "dfu_application.zip", dfuVersion: "1.0.0",
+      parts: [
+        { file: "mcuboot.bin", offset: 0, bytes: 55584, sha256: "4".repeat(64) },
+        { file: "app.signed.bin", offset: 0x20000, bytes: 445080, sha256: "5".repeat(64) },
+      ],
+    },
+    {
+      board: "heltec_wifi_lora32_v3/esp32s3/procpu", usb: "esptool",
+      dir: "heltec_wifi_lora32_v3_esp32s3_procpu", tag: "v1.0.0",
+      published: "2026-08-01T00:00:00Z",
+      dfu: "dfu_application.zip", dfuVersion: "1.0.0",
+      parts: [
+        { file: "mcuboot.bin", offset: 0, bytes: 55760, sha256: "6".repeat(64) },
+        { file: "app.signed.bin", offset: 0x20000, bytes: 445000, sha256: "7".repeat(64) },
+      ],
+    },
   ],
 };
 
@@ -146,11 +206,11 @@ t("no 'cannot flash' notice with the APIs present", !/has no WebUSB/.test(text()
 
 const boardButtons = () => [...dlg().querySelectorAll(".flash-board")];
 
-t("every published board is offered", boardButtons().length === 3,
+t("every published board is offered", boardButtons().length === 9,
   boardButtons().map(b => b.textContent.trim()).join(" | "));
 t("boards are named for humans, not as Zephyr targets",
   boardButtons().map(b => b.textContent.trim()).join("|") ===
-  "RAK4631|Wio Tracker L1|XIAO nRF52840 + Wio-SX1262",
+  "Heltec T096|Heltec WiFi LoRa 32 V3|Heltec WiFi LoRa 32 V4|Heltec WiFi LoRa 32 V4 (R8)|Heltec Wireless Stick Lite V3|RAK4631|Wio Tracker L1|XIAO ESP32S3 + Wio-SX1262|XIAO nRF52840 + Wio-SX1262",
   boardButtons().map(b => b.textContent.trim()).join("|"));
 t("no board is pre-selected",
   boardButtons().every(b => b.getAttribute("aria-checked") === "false"));
@@ -172,6 +232,30 @@ await wait(300);
   t("and a reboot button, because its port does not survive the reset",
     !!findButton(/Reboot into bootloader/));
 }
+
+/* The T096: the same bootloader family, so the same panel, with no MCUboot
+ * and no version in its merged.hex. */
+click(boardButtons().find(b => /Heltec T096/.test(b.textContent)));
+await wait(300);
+t("Heltec T096: the serial-DFU panel is shown", /Nordic serial DFU|Adafruit/.test(text()));
+t("Heltec T096: it offers one flash button", !!findButton(/Flash newest/));
+
+/* --- the ESP32-S3 boards ------------------------------------------------ */
+
+for (const [name, re] of [["XIAO ESP32S3", /XIAO ESP32S3/], ["Heltec WSL3", /Heltec Wireless/],
+                          ["Heltec V4 R8", /Heltec WiFi LoRa 32 V4 \(R8\)/],
+                          ["Heltec V4", /^Heltec WiFi LoRa 32 V4$/]]) {
+  click(boardButtons().find(b => re.test(b.textContent)));
+  await wait(300);
+  t(`${name}: the ROM-loader panel is shown`, /ROM loader/.test(text()));
+  t(`${name}: it can flash from parts alone (no merged hex)`, !!findButton(/Flash newest/));
+  /* The port survives the reset on both wirings, so there is no button to
+   * enter the loader and no instruction to double-tap anything. */
+  t(`${name}: no reboot-into-bootloader button`, !findButton(/Reboot into bootloader/));
+  t(`${name}: no double-tap instruction`, !/Double-tap the RESET/.test(text()));
+}
+click(boardButtons().find(b => /XIAO nRF52840/.test(b.textContent)));
+await wait(300);
 
 /* A dismissed port chooser must surface, not vanish. */
 click(findButton(/Flash newest/));
@@ -243,6 +327,87 @@ t("dialog closes", !app.querySelector("#flash-overlay"));
 d.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 await wait(120);
 t("Escape with no dialog open is harmless", !app.querySelector("#flash-overlay"));
+
+/* --- a board that cannot update over Bluetooth --------------------------
+ *
+ * The Heltec T096 has no MCUboot (no external flash, so no room for a second
+ * slot beside the packages), so its firmware has no img_mgmt and answers the
+ * image group with rc 8, "not supported". Its manifest entry has no OTA image.
+ * Before this was handled the panel said "nothing published for
+ * heltec_t096/nrf52840" beside an error line: true-sounding and wrong. The
+ * button must be disabled *with the reason* (notes/web-client.md, UI rules).
+ *
+ * The real component, its real setup(), the real store; only the SMP call and
+ * fetch are stubbed. Mounted outside the page above, as scanner.test.mjs
+ * mounts its components, because the page has no connected device.
+ */
+{
+  const bdom = new JSDOM("<!doctype html><div id=app></div>", { pretendToBeVisual: true });
+  for (const k of ["window", "document", "navigator", "HTMLElement", "SVGElement",
+                   "Node", "Element", "MouseEvent", "requestAnimationFrame"]) {
+    Object.defineProperty(globalThis, k, {
+      configurable: true, writable: true, value: bdom.window[k],
+    });
+  }
+  globalThis.fetch = async (url) => String(url).endsWith("manifest.json")
+    ? { ok: true, status: 200, json: async () => ({
+        ...MANIFEST,
+        boards: [...MANIFEST.boards, {
+          board: "heltec_t096/nrf52840", usb: "nordic-serial-dfu",
+          dir: "heltec_t096_nrf52840", tag: "v1.0.0", published: "2026-08-01T00:00:00Z",
+          file: "merged.hex", bytes: 727000, sha256: "d".repeat(64), uf2: "merged.uf2",
+        }],
+      }) }
+    : { ok: false, status: 404, json: async () => ({}) };
+
+  const warnings = [];
+  const realWarn = console.warn;
+  console.warn = (...a) => warnings.push(a.join(" "));
+  const Vue = await import("../js/vue.js");
+  const store = await import("../js/store.js");
+  const BleUpdate = (await import("../js/components/BleUpdate.js")).default;
+
+  const mountWith = async (rc) => {
+    store.smp.imgState = async () => {
+      const e = new Error(rc === 8 ? "not supported [group 1, cmd 0]" : "unknown error");
+      e.rc = rc;
+      throw e;
+    };
+    store.connected.value = true;
+    store.deviceBoard.value = "heltec_t096/nrf52840";
+    const root = bdom.window.document.createElement("div");
+    bdom.window.document.body.appendChild(root);
+    const vapp = Vue.createApp(BleUpdate);
+    vapp.mount(root);
+    await wait(300);
+    const update = [...root.querySelectorAll("button")]
+      .find(b => /Update over Bluetooth/.test(b.textContent));
+    const out = { text: root.textContent.replace(/\s+/g, " "), update };
+    vapp.unmount();
+    return out;
+  };
+
+  const none = await mountWith(8);
+  t("no img_mgmt: the Bluetooth button is still shown", !!none.update);
+  t("...disabled", !!none.update?.disabled);
+  t("...with the reason in its tooltip",
+    /cannot update over Bluetooth/.test(none.update?.getAttribute("title") ?? ""),
+    none.update?.getAttribute("title") ?? "no title");
+  t("...and on the screen, pointing at USB",
+    /cannot update over Bluetooth.*Update it over USB/.test(none.text), none.text.slice(0, 200));
+  t("...not as 'nothing published for this board'", !/nothing published for/.test(none.text));
+  t("...nor as an error", !/image state unavailable/.test(none.text));
+
+  /* Any other failure is still an error, not this board's sentence. */
+  const other = await mountWith(1);
+  t("another img_mgmt failure is reported as an error", /image state unavailable/.test(other.text));
+  t("...and does not claim the board lacks Bluetooth update",
+    !/cannot update over Bluetooth/.test(other.text));
+
+  console.warn = realWarn;
+  t("no Vue warnings while rendering BleUpdate", warnings.length === 0, warnings[0] ?? "");
+  store.connected.value = false;
+}
 
 if (errors.length) {
   console.log("\n--- console/window errors ---");

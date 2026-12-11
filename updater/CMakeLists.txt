@@ -48,6 +48,9 @@ if(CONFIG_APP_UI)
   )
 endif()
 
+# Heltec T096: its ST7735 TFT, shown to ui.c as a 1-bit display.
+target_sources_ifdef(CONFIG_APP_DISPLAY_MONO_TFT app PRIVATE src/display_mono_tft.c)
+
 # Boards with an enabled semtech,sx1262 node (CONFIG_APP_GDFU in Kconfig).
 # gdfu_frame.c carries no Zephyr headers so the host test can compile it.
 if(CONFIG_APP_GDFU)
