@@ -50,6 +50,9 @@ struct gdfu_beacon {
 	int8_t   best;        /* strongest since the table was cleared */
 	uint16_t count;
 	int64_t  last_seen;   /* k_uptime_get() */
+	/* From the latest beacon: a target draws a new challenge every
+	 * minute and accepts only that one. */
+	struct gdfu_beacon_auth auth;
 };
 
 /* The frequency a profile runs on, 0 for a profile the contract does not
@@ -89,7 +92,12 @@ size_t gdfu_table_get(struct gdfu_beacon *out, size_t max, size_t off, size_t *t
 
 /* Park the listener and take the radio, configured for `cfg`'s profile and
  * power. 0, or a negative errno if the radio would not come up. */
-int  gdfu_session_begin(const struct app_config *cfg);
+/* `detailed`: log every value, not a line every ten seconds. */
+int  gdfu_session_begin(const struct app_config *cfg, bool detailed);
+/* The signal of this session so far, START's answer left out because the
+ * target sends that at its own power. "not measured" with link_rate 0. Before
+ * gdfu_session_end(). */
+void gdfu_session_signal(char *buf, size_t len);
 void gdfu_session_end(void);
 
 /* Send `f` and wait for the target's ACK or NACK to it: same target, same

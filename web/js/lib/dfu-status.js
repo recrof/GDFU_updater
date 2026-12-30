@@ -19,6 +19,9 @@ export const DFU_STATUS_CHAR    = "da2e782c-fbce-4e01-ae9e-261174997c48";
 
 export const PAYLOAD_VERSION = 1;
 export const HEADER_LEN = 20;
+/* One signal value: struct link_sample in updater/src/link_meter.h. */
+export const LINK_VALUE_LEN = 10;
+const LINK_F_START = 1;
 
 /* enum dfu_status_state */
 export const STATE = {
@@ -37,6 +40,7 @@ export const STATE = {
      between DISCONNECTING and DONE despite the number. */
   VERIFYING: 11,
   AWAITING_PIN: 12,
+  AWAITING_KEY: 13,
 };
 
 /* enum dfu_status_result */
@@ -59,6 +63,10 @@ export const RESULT = {
   AUTH_FAILED: 15,
   UNREACHABLE_TARGET: 16,
   NO_APP_RULE: 17,
+  KEY_REQUIRED: 18,
+  KEY_REFUSED: 19,
+  KEY_TIMEOUT: 20,
+  KEY_NOT_SET: 21,
 };
 
 /* Present tense, and phrased as what the device is doing rather than as the
@@ -80,6 +88,7 @@ export const STATE_LABEL = {
    * state that stops until somebody does it — and the target is showing
    * the answer only while this lasts. */
   [STATE.AWAITING_PIN]: "Waiting for the PIN shown on the target",
+  [STATE.AWAITING_KEY]: "Waiting for this node's key",
 };
 
 /* Each of these is a real dead end someone has to act on, so they name the
@@ -119,6 +128,17 @@ export const RESULT_LABEL = {
     "the target's application — and ble_firmware_mapping picked the " +
     "bootloader again for it. The target is waiting in GDFU with nothing to " +
     "boot: flash its application by hand from the file list",
+  [RESULT.KEY_REQUIRED]: "this node needs a key — it only accepts an update " +
+    "sealed with its key, and refused this one before erasing anything. Pick " +
+    "it under Scan, which asks for the key",
+  [RESULT.KEY_REFUSED]: "the node refused this update twice — if the key is " +
+    "right, the link was too weak: the node changes its challenge every " +
+    "minute. Move closer and start again",
+  /* No "nothing was erased" here: this can end a retry. */
+  [RESULT.KEY_TIMEOUT]: "the updater got no key in time — keep this page " +
+    "open and connected, and start the update again",
+  [RESULT.KEY_NOT_SET]: "you gave a key, but this node does not ask for one, " +
+    "so nothing was sent — scan again, or update it without a key",
 };
 
 /* Results the operator can answer by supplying a PIN. Named rather than
@@ -141,6 +161,31 @@ export function isActive(state) {
 
 export function isTerminal(state) {
   return state === STATE.DONE || state === STATE.FAILED;
+}
+
+/* The newest signal values, after the names: { rate, samples }, oldest first.
+ * Null when there are none, which is also what firmware from before them
+ * sends. A block cut short is null too: a level made of half a value would
+ * look like a real one. */
+function parseLink(bytes, dv, at) {
+  const rate = bytes[at], count = bytes[at + 1];
+  if (!rate || !count || bytes.length < at + 2 + count * LINK_VALUE_LEN) return null;
+  const samples = [];
+  for (let i = 0; i < count; i++) {
+    const o = at + 2 + i * LINK_VALUE_LEN;
+    samples.push({
+      at: dv.getUint16(o, true),
+      min: dv.getInt8(o + 2),
+      avg: dv.getInt8(o + 3),
+      max: dv.getInt8(o + 4),
+      noise: dv.getInt8(o + 5),
+      noisePeak: dv.getInt8(o + 6),
+      answers: bytes[o + 7],
+      resends: bytes[o + 8],
+      starting: (bytes[o + 9] & LINK_F_START) !== 0,
+    });
+  }
+  return { rate, samples };
 }
 
 /* `bytes` is a Uint8Array of the notification or read value.
@@ -189,6 +234,7 @@ export function parseDfuStatus(bytes) {
     elapsedMs: dv.getUint32(16, true),
     target,
     file,
+    link: parseLink(bytes, dv, HEADER_LEN + nameLen + fileLen),
     active: isActive(state),
     terminal: isTerminal(state),
     ok: state === STATE.DONE,
@@ -213,6 +259,7 @@ export function idleStatus() {
     elapsedMs: 0,
     target: "",
     file: "",
+    link: null,
     active: false,
     terminal: false,
     ok: false,

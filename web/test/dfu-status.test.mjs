@@ -16,7 +16,7 @@ import { dirname, resolve, join } from "node:path";
 import {
   STATE, RESULT, STATE_LABEL, RESULT_LABEL, PAYLOAD_VERSION, HEADER_LEN,
   DFU_STATUS_SERVICE, DFU_STATUS_CHAR, parseDfuStatus, idleStatus,
-  isActive, isTerminal,
+  isActive, isTerminal, NEEDS_PIN,
 } from "../js/lib/dfu-status.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -176,6 +176,12 @@ t("FAILED is not ok", failed.ok === false);
 t("a no-target failure names what to check",
   /gdfu_profile/.test(failed.resultLabel), failed.resultLabel);
 
+/* Not a PIN: NEEDS_PIN is what makes a client ask for one. */
+const keyed = parseDfuStatus(build({ state: STATE.FAILED, result: RESULT.KEY_REQUIRED }));
+t("a node with a key says that it needs one",
+  /needs a key/.test(keyed.resultLabel) && keyed.terminal, keyed.resultLabel);
+t("...and is not mistaken for a PIN prompt", !NEEDS_PIN.has(RESULT.KEY_REQUIRED));
+
 /* COOLDOWN is between attempts and the device is still working — treating it
  * as finished would hide a run that is about to retry. */
 t("COOLDOWN counts as active", isActive(STATE.COOLDOWN) === true);
@@ -212,6 +218,26 @@ const short = new Uint8Array(HEADER_LEN + 2);
 short[0] = PAYLOAD_VERSION; short[1] = STATE.SCANNING; short[7] = 40;
 t("an over-long name_len is clamped, not fatal",
   parseDfuStatus(short).target.length === 2);
+
+/* --- the signal values after the names ----------------------------------- */
+{
+  const plain = build();
+  const values = [
+    [0x34, 0x12, -93, -91, -88, 0, 0, 17, 1, 0],
+    [0x35, 0x12, 0, 0, 0, -110, -104, 0, 2, 1],
+  ];
+  const withLink = Uint8Array.from([...plain, 1, 2, ...values.flat().map((v) => v & 0xff)]);
+  const got = parseDfuStatus(withLink);
+  t("none: null, as from older firmware", p.link === null);
+  t("the rate and both values", got.link?.rate === 1 && got.link.samples.length === 2);
+  t("a value with answers", JSON.stringify(got.link?.samples[0]) === JSON.stringify({
+    at: 0x1234, min: -93, avg: -91, max: -88, noise: 0, noisePeak: 0, answers: 17, resends: 1, starting: false }),
+  JSON.stringify(got.link?.samples[0]));
+  t("a value without", got.link?.samples[1].noise === -110 && got.link.samples[1].noisePeak === -104 &&
+    got.link.samples[1].starting === true);
+  t("the names are not disturbed", got.target === p.target && got.file === p.file);
+  t("a block cut short is no block", parseDfuStatus(withLink.subarray(0, withLink.length - 1)).link === null);
+}
 
 /* --- idleStatus --------------------------------------------------------- */
 

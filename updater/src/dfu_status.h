@@ -59,6 +59,15 @@
  *   16    4    elapsed_ms     since the run began
  *   20    ..   target name, then bundle basename; neither NUL-terminated
  *
+ * Then, once a transfer has measured its signal (link_meter.h):
+ *
+ *    0    1    rate           values a second
+ *    1    1    count          1..DFU_STATUS_LINK_VALUES, oldest first
+ *    2    10   per value: struct link_sample's fields in order, `at` as LE16
+ *
+ * These are the newest values, not only the new ones: a notification that was
+ * overtaken by the next one then leaves no hole. `at` tells them apart.
+ *
  * The version byte is the compatibility hinge: a client that does not
  * recognise it should say so rather than guess at the fields. Fields may be
  * appended without a bump — a client is expected to tolerate a longer
@@ -67,6 +76,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include "link_meter.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -85,6 +95,9 @@ extern "C" {
 /* Basename only. A full /lfs1/... path is all prefix and no information, and
  * the whole point of this record is that it stays small. */
 #define DFU_STATUS_FILE_MAX        32
+/* Five at the highest rate cover 1 s, and a notification goes out every 0.4 s. */
+#define DFU_STATUS_LINK_VALUES     5
+#define DFU_STATUS_LINK_VALUE_LEN  10
 
 /* Where the run currently is. Ordered roughly as they occur, but a run can
  * revisit earlier states — a buttonless jump goes back to SCANNING, and so
@@ -109,6 +122,8 @@ enum dfu_status_state {
 	DFU_STATUS_VERIFYING     = 11, /* peer reset; checking that it took */
 	/* Parent project's BLE pairing prompt; never set here. */
 	DFU_STATUS_AWAITING_PIN  = 12,
+	/* The next try needs session keys from the client (gdfu_keys.h). */
+	DFU_STATUS_AWAITING_KEY  = 13,
 };
 
 /* Why the run ended.
@@ -164,6 +179,23 @@ enum dfu_status_result {
 	 * Not retried: the mapping is the same on every attempt.
 	 */
 	DFU_STATUS_RESULT_NO_APP_RULE        = 17,
+
+	/* The target holds a node key and refused an update that was not sealed
+	 * with it (GDFU NACK 16), before it erased anything. Not _AUTH_REQUIRED:
+	 * that one makes a client ask for a Bluetooth PIN.
+	 *
+	 * Not retried: the same START gets the same answer every time.
+	 */
+	DFU_STATUS_RESULT_KEY_REQUIRED       = 18,
+	/* A sealed update was refused twice in a row, with new keys the second
+	 * time: the client's key is not the target's. */
+	DFU_STATUS_RESULT_KEY_REFUSED        = 19,
+	/* The client supplied no session keys in time. On a retry the target
+	 * may have no application left. */
+	DFU_STATUS_RESULT_KEY_TIMEOUT        = 20,
+	/* The client has a key, the target's beacon asks for none. Nothing was
+	 * sent: a forged beacon must not get the firmware unsealed. */
+	DFU_STATUS_RESULT_KEY_NOT_SET        = 21,
 };
 
 /* Start a new run: clears the snapshot, starts the elapsed clock, and enters
@@ -187,6 +219,12 @@ void dfu_status_target(const char *name);
 
 /* Upload progress. Throttled internally; call it as often as you like. */
 void dfu_status_progress(uint8_t percent, uint32_t sent, uint32_t total);
+
+/* One more signal value, at `rate` a second. Sent with the next progress. */
+void dfu_status_link(const struct link_sample *value, uint8_t rate);
+
+/* Milliseconds since dfu_status_begin(). */
+uint32_t dfu_status_elapsed_ms(void);
 
 /* Terminal. Sets DONE or FAILED from `result` and stops the clock; the
  * snapshot stays readable until the next dfu_status_begin(). */
