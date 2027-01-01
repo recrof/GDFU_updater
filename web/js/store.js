@@ -21,6 +21,7 @@ import { inspectFirmware, isFirmwareName, transportsFromMask,
          unsupportedReason }
   from "./lib/firmware-image.js";
 import { isLogPath } from "./lib/log-file.js";
+import { DisplayLock } from "./lib/display-lock.js";
 import { idleStatus, STATE as DFU_STATE }
   from "./lib/dfu-status.js";
 
@@ -139,6 +140,15 @@ export const dfuStatus = ref(idleStatus());
 /* True while the device is actually working. DONE and FAILED are sticky, so
  * this is not "state !== IDLE". */
 export const dfuActive = computed(() => dfuStatus.value.active);
+/* A node may be half-written: the run is past its search. With auto_flash the
+ * updater can search for hours, and that alone must not lock the page. */
+export const nodeBusy = computed(() =>
+  dfuActive.value && dfuStatus.value.state !== DFU_STATE.SCANNING);
+export const NODE_BUSY = "Not while a node is being updated. Let it finish, or stop it first.";
+function refuseNodeBusy(what) {
+  if (nodeBusy.value) log(`${what}: ${NODE_BUSY}`, "warn");
+  return nodeBusy.value;
+}
 /* Bytes/s, derived here rather than on the device: the firmware would have to
  * carry a second clock to report it, and the client already sees every sample. */
 export const dfuRate = ref(0);
@@ -390,6 +400,7 @@ async function updateFsInfo(p) {
 /* ---- file operations -------------------------------------------------- */
 
 export async function rename(fullpath) {
+  if (refuseNodeBusy("rename")) return;
   const oldName = fullpath.split("/").pop();
   const nn = prompt(`Rename "${oldName}" to:`, oldName);
   if (!nn || nn === oldName) return;
@@ -402,6 +413,7 @@ export async function rename(fullpath) {
 }
 
 export async function remove(fullpath, isDir) {
+  if (refuseNodeBusy("delete")) return;
   if (!confirm(`Delete "${fullpath}"${isDir ? " and everything inside?" : "?"}`)) return;
   try {
     /* fsxRmdir routes to fs_unlink for plain files (recursive=false) or
@@ -723,13 +735,11 @@ export function openLogView(path = "", live = false) {
  * reply first and reset 250 ms later, so the response arrives before the link
  * drops. Losing the link is the expected outcome, not an error. */
 export async function reboot() {
-  /* The banner knows whether a transfer is running, so the warning can name
-   * the actual situation instead of leaving the operator to remember. */
-  const mid = dfuActive.value ? "\n\nA DFU IS RUNNING — rebooting now abandons it " +
-    "and leaves the target part-flashed." : "";
+  if (refuseNodeBusy("reboot")) return;
   if (!confirm("Reboot the updater?\n\n" +
-               "The Bluetooth connection will drop and you will need to reconnect. " +
-               "Do not do this while a DFU is running." + mid)) return;
+               "The Bluetooth connection will drop and you will need to reconnect.")) return;
+  /* A run can start while the question is open. */
+  if (refuseNodeBusy("reboot")) return;
   try {
     await smp.osReset();
     log("reboot requested", "ok");
@@ -790,6 +800,10 @@ export async function flashToTarget(fullpath, addr, label) {
 }
 
 export async function autoFlash() {
+  if (dfuActive.value) {
+    log("auto-flash: an update is already running", "warn");
+    return;
+  }
   if (!confirm(`Auto-flash the next matching target?\n\n` +
                `The updater will listen for GDFU beacons, match each target's ` +
                `name ("GDFU <board> <id>") against the rules in ` +
@@ -818,10 +832,25 @@ export async function download(fullpath) {
   } catch { /* already logged */ }
 }
 
+/* True for the whole of an upload batch. `busy` alone drops between files
+ * (each file is its own task()). */
+export const uploading = ref(false);
+
 export async function uploadFiles(files) {
   if (!files.length) return;
+  uploading.value = true;
+  try {
+    await uploadEach(files);
+  } finally {
+    uploading.value = false;
+  }
+}
+
+async function uploadEach(files) {
   log(`upload: ${files.length} file(s)`);
   for (const f of files) {
+    /* auto_flash can find a node between two files. */
+    if (refuseNodeBusy("upload")) break;
     let dst = joinPath(currentPath(), f.name);
     /* Force any config-file upload to the canonical lowercase name. Uploading
      * "config.txt" would otherwise sit next to config.txt as a file the
@@ -970,3 +999,13 @@ export function initOffline() {
     onUpdate: () => { updateReady.value = true; },
   });
 }
+
+/* The updater's own image is on its way (BleUpdate.js). */
+export const imageUploading = ref(false);
+
+/* What stops when a phone goes to sleep. A node's update does not: the updater
+ * runs that by itself. */
+export const displayState = ref("off");
+const displayLock = new DisplayLock((s) => { displayState.value = s; });
+watch(() => uploading.value || imageUploading.value,
+  (needed) => { displayLock.want(needed); });
