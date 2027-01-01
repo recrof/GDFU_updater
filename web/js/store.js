@@ -17,6 +17,8 @@ import {
   CONFIG_PATH, CONFIG_MAX_BYTES, isConfigPath, canonicalUploadPath,
   parseConfig, serializeConfig, encodedSize, defaults as configDefaults,
 } from "./lib/config-file.js";
+import { PHASE, connectProblem, lostNotice, watchPin } from "./lib/pairing.js";
+import { SerialLink, webSerialAvailable } from "./lib/serial.js";
 import { inspectFirmware, isFirmwareName, transportsFromMask,
          unsupportedReason }
   from "./lib/firmware-image.js";
@@ -36,6 +38,19 @@ export const connected  = ref(false);
  * looks like it did nothing. */
 export const connecting = ref(false);
 export const deviceName = ref("");
+
+/* --- pairing --- */
+/* How many devices the updater is paired with. Null: its firmware has no
+ * pairing, so the link is open to anyone nearby (CAPS, fsx_mgmt.h). */
+export const pairedDevices = ref(null);
+/* The phone or computer is probably asking for the code right now. */
+export const askingForCode = ref(false);
+/* Why there is no connection: { title, lines, tone, again }, or null. `again`
+ * offers to go back to the same updater. */
+export const connectNotice = ref(null);
+/* The PIN of a board without a display. state: "off" or "open". */
+export const usbPin = ref({ state: "off", pin: "", error: "" });
+export const pinPortAvailable = webSerialAvailable();
 /* The board target the device reports (os_mgmt info, format "i") — e.g.
  * "xiao_ble/nrf52840". Null on firmware that predates it. Not cosmetic: it is
  * what lets the client refuse an update built for a different board, which
@@ -158,7 +173,13 @@ export function log(msg, cls = "") {
 }
 
 smp.addEventListener("log", (e) => log(e.detail.msg, e.detail.cls));
+/* The link is ending because someone asked for it here. */
+let leaving = false;
 smp.addEventListener("disconnected", () => {
+  if (connected.value && !leaving && !connectNotice.value) {
+    connectNotice.value = { tone: "", ...lostNotice(deviceName.value) };
+  }
+  leaving = false;
   connected.value = false;
   entries.value = [];
   listError.value = "Disconnected.";
@@ -166,6 +187,7 @@ smp.addEventListener("disconnected", () => {
   mtuInfo.value = "—";
   deviceBoard.value = null;
   deviceTransports.value = null;
+  pairedDevices.value = null;
   battery.value = null;
   batteryPushed = false;
   stopBatteryPoll();
@@ -260,13 +282,85 @@ async function task(label, fn, { errPrefix = label } = {}) {
   }
 }
 
+/* ---- pairing ---------------------------------------------------------- */
+/* A paired device and an updater without pairing are through this step at once.
+ * Only one that waits has a code to type. */
+const ASKING_AFTER_MS = 1200;
+let phaseSince = 0, askingTimer = null;
+smp.addEventListener("phase", (e) => {
+  phaseSince = Date.now();
+  clearTimeout(askingTimer);
+  askingForCode.value = false;
+  if (e.detail.phase === PHASE.PAIR) {
+    askingTimer = setTimeout(() => { askingForCode.value = true; }, ASKING_AFTER_MS);
+  }
+});
+
+let pinLink = null;
+export async function openPinPort() {
+  if (pinLink) return;
+  let link;
+  try {
+    link = await SerialLink.request();
+  } catch (e) {
+    /* The browser's list of ports was closed. */
+    if (e.name !== "NotFoundError") usbPin.value = { state: "off", pin: "", error: e.message };
+    return;
+  }
+  try {
+    await link.open({ baudRate: 115200 });
+  } catch (e) {
+    usbPin.value = { state: "off", pin: "",
+      error: `The USB port did not open. Is another program using it? (${e.message})` };
+    return;
+  }
+  pinLink = link;
+  usbPin.value = { state: "open", pin: "", error: "" };
+  await watchPin(link, (pin) => { usbPin.value = { state: "open", pin, error: "" }; });
+  if (pinLink !== link) return;       // closed here
+  pinLink = null;
+  await link.close();
+  usbPin.value = { state: "off", pin: "", error: "The USB cable was unplugged." };
+}
+export async function closePinPort() {
+  const link = pinLink;
+  if (!link) return;
+  pinLink = null;
+  usbPin.value = { state: "off", pin: "", error: "" };
+  await link.close();
+}
+
+export async function forgetDevices() {
+  if (dfuActive.value || busy.value) {
+    log("forget devices: not while an update or a transfer is running", "warn");
+    return;
+  }
+  const name = deviceName.value;
+  if (!confirm("Forget all paired devices?\n\n" +
+               `${name} then lets nobody in without a new code, this device ` +
+               "included, and the Bluetooth connection closes.")) return;
+  try {
+    await smp.fsxForget();
+    log(`${name} forgot all paired devices`, "ok");
+    connectNotice.value = {
+      tone: "", title: `${name} forgot all paired devices`,
+      lines: [`Before you connect again: open the Bluetooth settings of your phone or ` +
+              `computer and forget "${name}" there too.`],
+    };
+  } catch (e) {
+    log(`forget devices: ${e.message}`, "err");
+  }
+}
+
 /* ---- connection ------------------------------------------------------- */
-export async function connect() {
+export async function connect({ again = false } = {}) {
   if (connecting.value || connected.value) return;
   connecting.value = true;
+  connectNotice.value = null;
+  leaving = false;
   try {
-    log("scanning…");
-    const name = await smp.connect();
+    log(again ? `connecting to ${deviceName.value} again…` : "scanning…");
+    const name = await smp.connect({ again });
     deviceName.value = name;
 
     /* Which app is this? Asked before anything else is shown, so the
@@ -274,6 +368,7 @@ export async function connect() {
      * are dropped before a single control acts on them. See APP_ID. */
     let caps = null;
     try { caps = await smp.fsxCaps(); } catch { caps = null; }
+    if (!smp.connected) throw new Error("the updater closed the connection");
     const foreign = foreignAppReason(caps);
     if (foreign) {
       log(`refused ${name}: ${foreign}`, "err");
@@ -283,6 +378,12 @@ export async function connect() {
     }
 
     connected.value = true;
+    pairedDevices.value = caps.paired ?? null;
+    log(pairedDevices.value === null
+      ? "the Bluetooth link is not protected: this updater's firmware has no " +
+        "pairing, so anyone nearby can connect to it or listen in"
+      : "the Bluetooth link is protected by pairing", pairedDevices.value === null ? "warn" : "ok");
+    closePinPort();
     deviceBoard.value = await smp.osBoard();
     log(`connected to ${name}${deviceBoard.value ? ` (${deviceBoard.value})` : ""}`, "ok");
     if (!deviceBoard.value) {
@@ -316,8 +417,23 @@ export async function connect() {
 
     await refresh();
   } catch (e) {
-    log(`connect failed: ${e.message}`, "err");
+    const chosen = smp.phase !== PHASE.CHOOSE;
+    if (!connected.value) {
+      const problem = connectProblem({
+        phase: smp.phase, ms: Date.now() - phaseSince, error: e,
+        name: chosen ? smp.device?.name : "", again,
+      });
+      connectNotice.value = problem && { tone: "fail", ...problem };
+      log(problem ? `connect failed: ${problem.title} (${e.message})` : "no updater chosen",
+          problem ? "err" : "");
+      /* A half-open link keeps the updater from being found by anyone. */
+      if (chosen) smp.disconnect();
+    } else {
+      log(`connect failed: ${e.message}`, "err");
+    }
   } finally {
+    clearTimeout(askingTimer);
+    askingForCode.value = false;
     /* finally, not the end of try: the browser's device picker throws when it
      * is dismissed, and that is the most common way this function ends. A
      * header stuck on "Connecting…" after someone changed their mind would be
@@ -338,6 +454,7 @@ export async function disconnect() {
    * immediately rather than seconds later, and it means the common case never
    * exercises the recovery path at all. */
   await closeScanner();
+  leaving = true;
   smp.disconnect();
 }
 
